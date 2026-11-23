@@ -568,6 +568,10 @@ Step 8 — do **not** wrap it in a fenced code block. Use these formatting conve
     Pick based on the mood, not randomly.
   - Optionally: a short fun quote, a relatable observation, or a one-liner that matches the vibe —
     something that makes teammates smile.
+  - Theme the one-liner on something recent and personal when there is a signal: the reason for a
+    PTO/FTO day just before the report, or an off-topic post of Remco's in
+    #team-core-features-bravo (e.g. the GTA 6 theme on 2026-11-23 after FTO for its release). Keep
+    it professional and one sentence.
   Keep the enhancement brief (1–3 sentences total). Do not change the meaning or be sarcastic about
   how the user feels. The goal is warmth and personality, not jokes at their expense.
 

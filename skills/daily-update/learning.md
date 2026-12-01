@@ -13,7 +13,7 @@ is not synced across machines.
 
 - `runs.json` — run history and counters (schema below).
 - `examples/YYYY-MM-DD.md` — max 5 example messages (format below).
-- `lessons.md` — headings `## Keep doing` and `## Avoid`; at most 10 bullets in total; each bullet
+- `lessons.md` — headings `## Keep doing` and `## Avoid`; at most 25 bullets in total; each bullet
   `- <lesson> (seen N×, last YYYY-MM-DD)`.
 
 ### runs.json
@@ -148,7 +148,7 @@ Write a one-sentence `evaluation`.
 recalibrate the size budget if due.
 
 **9d Lessons and improvements.**
-- A one-off issue: add or refresh a line in `lessons.md`. Respect the cap of 10 bullets: merge
+- A one-off issue: add or refresh a line in `lessons.md`. Respect the cap of 25 bullets: merge
   similar lines, otherwise drop the lowest-count, oldest one.
 - A correction of the same `kind` + topic that appears >= 2 times across `runs` (including this
   run): propose a concrete `SKILL.md` edit (Common Mistakes row or a rule tweak) via

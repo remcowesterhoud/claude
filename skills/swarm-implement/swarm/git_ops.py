@@ -23,6 +23,10 @@ def commit_all(worktree: Path, message: str) -> str | None:
     if not _git(worktree, "status", "--porcelain").strip():
         return None
     _git(worktree, "commit", "-q", "--no-verify", "-m", message)
+    return head_sha(worktree)
+
+
+def head_sha(worktree: Path) -> str:
     return _git(worktree, "rev-parse", "HEAD").strip()
 
 

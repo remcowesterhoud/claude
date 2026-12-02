@@ -16,7 +16,10 @@ WORKER_ALLOWED_TOOLS = [
     "Read", "Edit", "Write", "Grep", "Glob",
     "Bash(./gradlew *)", "Bash(git status *)", "Bash(git diff *)",
 ]
-WORKER_DISALLOWED_TOOLS = ["Agent", "AskUserQuestion"]
+WORKER_DISALLOWED_TOOLS = [
+    "Agent", "AskUserQuestion",
+    "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)", "Bash(git checkout *)",
+]
 BUDGET_EXHAUSTED = "budget exhausted"
 
 
@@ -152,8 +155,12 @@ def run_swarm(
                 continue
             sha = git_ops.commit_all(wt[wid], f"swarm {wid}: implement issue")
             if sha is None:
-                fail(wid, "no changes")
-                continue
+                # A worker that committed its own work leaves the tree clean but HEAD moved.
+                head = git_ops.head_sha(wt[wid])
+                if head == base:
+                    fail(wid, "no changes")
+                    continue
+                sha = head
             rec["pre_refine_sha"] = sha
             reports[wid] = parse_worker_report(res.text)
             gate = run_gate(wt[wid], base, gradle)
@@ -273,7 +280,8 @@ def _judge_and_refine(run_dir, base, wt, records, reports, gates, survivors, met
             rec["refined_gate"] = {"passed": False, "reason": f"refinement call failed: {res.error}"}
             refinement_note[wid] = "reverted (refinement call failed)"
             continue
-        if git_ops.commit_all(wt[wid], f"swarm {wid}: refine per judge feedback") is None:
+        if (git_ops.commit_all(wt[wid], f"swarm {wid}: refine per judge feedback") is None
+                and git_ops.head_sha(wt[wid]) == rec["pre_refine_sha"]):
             refinement_note[wid] = "no changes"
             continue
         regate = run_gate(wt[wid], base, gradle)

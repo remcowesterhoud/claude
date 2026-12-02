@@ -166,7 +166,13 @@ class TestRunSwarm(OrchestratorCase):
             argv = c["argv"]
             self.assertIn("claude-haiku-5-5", argv)
             self.assertIn("--disallowedTools", argv)
-            self.assertEqual(argv[argv.index("--disallowedTools") + 1:][:2], ["Agent", "AskUserQuestion"])
+            i = argv.index("--disallowedTools")
+            denied = argv[i + 1:i + 7]
+            self.assertEqual(denied[:2], ["Agent", "AskUserQuestion"])
+            self.assertEqual(
+                denied[2:],
+                ["Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)", "Bash(git checkout *)"],
+            )
             i = argv.index("--permission-mode")
             self.assertEqual(argv[i + 1], "acceptEdits")
             self.assertIn("Bash(./gradlew *)", argv)
@@ -205,6 +211,35 @@ class TestRunSwarm(OrchestratorCase):
         self.assertFalse(by_id["w01"]["gate"]["passed"])
         self.assertEqual(res["winner"], "w03")
         self.assertFalse(by_id["w01"]["finalist"])
+
+    def test_worker_that_commits_its_own_change_is_still_gated(self):
+        wrapper = self.tmp / "committing_claude.sh"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            f'"{FAKE}" "$@"\n'
+            "rc=$?\n"
+            'case "$PWD" in\n'
+            "  *worktrees/w0*) git add -A && git commit -q --no-verify -m 'worker commit';;\n"
+            "esac\n"
+            "exit $rc\n"
+        )
+        wrapper.chmod(0o755)
+        self.set_rules(judge_rules(("w01", "w02"), "w01") + [refine_rule(), WORKER_RULE])
+        with mock.patch.dict(os.environ, {"SWARM_CLAUDE_BIN": str(wrapper)}):
+            res = self.swarm(workers=2)
+        self.assertEqual(res["status"], "ok", res)
+        for w in res["workers"]:
+            self.assertIsNone(w["error"])
+            self.assertTrue(w["gate"]["passed"])
+            self.assertTrue(w["finalist"])
+            self.assertTrue(w["pre_refine_sha"])
+            # the refinement commit made by the worker itself is picked up and re-gated
+            self.assertTrue(w["refined"], w)
+            self.assertTrue(w["refined_gate"]["passed"])
+        self.assertEqual(res["winner"], "w01")
+        tree = git(self.repo, "ls-tree", "-r", "--name-only", res["winner_branch"]).splitlines()
+        self.assertIn(TST, tree)
+        self.assertIn("mod-a/src/main/java/x/B.java", tree)
 
     def test_worker_without_changes_is_failed(self):
         self.set_rules([{"match": "worker.md", "result": "nothing to do"}])

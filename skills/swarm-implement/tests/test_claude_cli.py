@@ -98,6 +98,30 @@ class TestRunClaude(FakeClaudeCase):
         self.assertEqual(argv[i + 1 : i + 3], ["Agent", "AskUserQuestion"])
         self.assertEqual(self.logged()[0]["cwd"], str(self.cwd.resolve()))
 
+    def test_isolation_flags_always_present(self):
+        self.set_rules([{"match": "hello", "result": "ok"}])
+        self.run_claude()
+        self.run_claude(tools=["Read"], resume="sess-1")
+        for entry in self.logged():
+            argv = entry["argv"]
+            i = argv.index("--setting-sources")
+            self.assertEqual(argv[i + 1], "")
+            self.assertIn("--strict-mcp-config", argv)
+
+    def test_child_env_drops_session_vars_keeps_swarm_and_fake(self):
+        self.set_rules([{"match": "hello", "result": "ok"}])
+        leaked = {
+            "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "parent-sess", "CLAUDE_CODE_CHILD_SESSION": "1",
+            "CLAUDE_CODE_SESSION_ATTENDED": "1", "CLAUDE_PID": "123",
+            "CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/s", "CLAUDE_CODE_MESSAGING_TOKEN": "t",
+            "CLAUDE_CODE_ENTRYPOINT": "cli",
+        }
+        with mock.patch.dict(os.environ, leaked):
+            res = self.run_claude()
+            self.assertEqual(os.environ["CLAUDE_CODE_SESSION_ID"], "parent-sess")  # parent env untouched
+        self.assertFalse(res.is_error, res.error)  # SWARM_CLAUDE_BIN / FAKE_* survived
+        self.assertFalse(self.logged()[0]["has_session_env"])
+
     def test_huge_prompt_goes_via_stdin(self):
         self.set_rules([{"match": "needle", "result": "ok"}])
         prompt = "needle " + "x" * 3_000_000  # would hit E2BIG as an argv element

@@ -8,6 +8,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+# Variables that tie a child to the parent Claude Code session; children must not inherit them.
+_PARENT_SESSION_ENV = (
+    "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_PID", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_ENTRYPOINT",
+)
+
+
+def _child_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in _PARENT_SESSION_ENV}
+
+
 @dataclass
 class ClaudeResult:
     text: str
@@ -30,6 +41,9 @@ def _build_argv(model, system_prompt_file, tools, allowed_tools, disallowed_tool
         "--model", model,
         "--output-format", "json",
         "--disable-slash-commands",
+        # Isolate from the user's global config: no hooks, user permissions, plugins or MCP servers.
+        "--setting-sources", "",
+        "--strict-mcp-config",
         "--append-system-prompt-file", str(system_prompt_file),
     ]
     if tools is not None:
@@ -78,7 +92,7 @@ def run_claude(
     try:
         proc = subprocess.Popen(
             argv, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, start_new_session=True,
+            stderr=subprocess.PIPE, text=True, start_new_session=True, env=_child_env(),
         )
     except OSError as e:
         return _error(f"failed to start {argv[0]}: {e}")

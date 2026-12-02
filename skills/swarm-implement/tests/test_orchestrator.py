@@ -328,6 +328,40 @@ class TestRunSwarm(OrchestratorCase):
         self.assertIn("budget", by_id["w04"]["error"])
         self.assertEqual(res["calls"], 2)
 
+    def test_zero_workers_raises_before_any_spend(self):
+        self.set_rules([WORKER_RULE])
+        for n in (0, -1):
+            with self.assertRaises(ValueError):
+                self.swarm(workers=n)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.run_dir / "swarm_result.json").exists())
+
+    def test_parallel_defaults_to_three(self):
+        self.set_rules(judge_rules() + [refine_rule(), WORKER_RULE])
+        with mock.patch("swarm.orchestrator.ThreadPoolExecutor", wraps=orchestrator.ThreadPoolExecutor) as pool:
+            self.swarm(workers=10)
+        self.assertEqual(pool.call_args_list[0].kwargs["max_workers"], 3)
+        with mock.patch("swarm.orchestrator.ThreadPoolExecutor", wraps=orchestrator.ThreadPoolExecutor) as pool:
+            self.set_rules(judge_rules(("w01", "w02"), "w01") + [refine_rule(), WORKER_RULE])
+            self.swarm(workers=2)
+        self.assertEqual(pool.call_args_list[0].kwargs["max_workers"], 2)
+
+    def test_gate_outputs_stay_out_of_judge_diffs_and_commits(self):
+        littering = self.tmp / "littering_gradle.sh"  # fake gate that leaves an untracked file behind
+        littering.write_text("#!/bin/sh\necho GATE_OUTPUT > gate-output.txt\nexit 0\n")
+        littering.chmod(0o755)
+        self.set_rules(judge_rules() + [refine_rule(), WORKER_RULE])
+        res = self.swarm(workers=4, gradle=[str(littering)])
+        self.assertEqual(res["status"], "ok", res)
+        _, _, judges = self.classify()
+        for c in judges:
+            self.assertNotIn("gate-output", c["prompt"])
+        for w in res["workers"]:
+            if w["finalist"]:
+                self.assertTrue(w["refined"], w)
+        tree = git(self.repo, "ls-tree", "-r", "--name-only", res["winner_branch"]).splitlines()
+        self.assertNotIn("gate-output.txt", tree)
+
     def test_missing_qa_raises(self):
         (self.run_dir / "qa.md").unlink()
         self.set_rules([WORKER_RULE])

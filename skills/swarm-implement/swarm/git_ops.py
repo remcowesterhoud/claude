@@ -36,6 +36,11 @@ def reset_hard(worktree: Path, sha: str) -> None:
     _git(worktree, "clean", "-q", "-fd")
 
 
+def clean_untracked(worktree: Path) -> None:
+    """Remove untracked (non-ignored) files, e.g. gate outputs left after a commit."""
+    _git(worktree, "clean", "-q", "-fd")
+
+
 def _intent_to_add(worktree: Path) -> None:
     # Make untracked new files visible to `git diff <base>` (committed + uncommitted + untracked).
     _git(worktree, "add", "-N", ".")

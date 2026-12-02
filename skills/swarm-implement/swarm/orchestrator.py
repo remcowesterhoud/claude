@@ -21,6 +21,7 @@ WORKER_DISALLOWED_TOOLS = [
     "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)", "Bash(git checkout *)",
 ]
 BUDGET_EXHAUSTED = "budget exhausted"
+DEFAULT_PARALLEL = 3
 
 
 class _Meter:
@@ -103,6 +104,8 @@ def run_swarm(
     budget_usd: float | None = None,
     gradle: list[str] | None = None,
 ) -> dict:
+    if workers < 1:
+        raise ValueError(f"workers must be at least 1, got {workers}")
     run_dir = Path(run_dir)
     meta = json.loads((run_dir / "run.json").read_text())
     issue = (run_dir / "issue.md").read_text()
@@ -111,7 +114,7 @@ def run_swarm(
 
     meter = _Meter(budget_usd)
     ids = [f"w{i:02d}" for i in range(1, workers + 1)]
-    pool_size = parallel or workers
+    pool_size = parallel or min(workers, DEFAULT_PARALLEL)
     wt_root = run_dir / "worktrees"
     wt = {wid: wt_root / wid for wid in ids}
     records = {
@@ -164,6 +167,7 @@ def run_swarm(
             rec["pre_refine_sha"] = sha
             reports[wid] = parse_worker_report(res.text)
             gate = run_gate(wt[wid], base, gradle)
+            git_ops.clean_untracked(wt[wid])  # gate outputs must not be swept into the refinement commit
             gates[wid] = gate
             rec["gate"] = _gate_dict(gate)
 
@@ -221,7 +225,7 @@ def _judge_and_refine(run_dir, base, wt, records, reports, gates, survivors, met
     # Call 1: shortlist from cards.
     n = min(config.FINALISTS, len(survivors))
     cards = [
-        build_card(wid, reports[wid], git_ops.diffstat(wt[wid], base), gates[wid]) for wid in survivors
+        build_card(wid, reports[wid], git_ops.diffstat(wt[wid], base, committed_only=True), gates[wid]) for wid in survivors
     ]
     data, problem = judge("PHASE: shortlist\n" f"N={n}\n\n" + "\n\n".join(cards))
     if problem:
@@ -234,7 +238,7 @@ def _judge_and_refine(run_dir, base, wt, records, reports, gates, survivors, met
         records[wid]["finalist"] = True
 
     # Call 2: feedback from full diffs.
-    sections = [f"### {wid}\n{_fence(git_ops.diff(wt[wid], base))}" for wid in finalists]
+    sections = [f"### {wid}\n{_fence(git_ops.diff(wt[wid], base, committed_only=True))}" for wid in finalists]
     data, problem = judge("PHASE: feedback\n\n" + "\n\n".join(sections))
     raw = data.get("feedback") if data else None
     raw = raw if isinstance(raw, dict) else {}
@@ -297,7 +301,7 @@ def _judge_and_refine(run_dir, base, wt, records, reports, gates, survivors, met
     # Call 3: pick from current diffs and gate results.
     sections = [
         f"### {wid}\n{_gate_line(current_gate[wid])}\nRefinement: {refinement_note[wid]}\n"
-        f"{_fence(git_ops.diff(wt[wid], base))}"
+        f"{_fence(git_ops.diff(wt[wid], base, committed_only=True))}"
         for wid in finalists
     ]
     data, problem = judge("PHASE: pick\n\n" + "\n\n".join(sections))

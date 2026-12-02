@@ -1,0 +1,161 @@
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from swarm import claude_cli
+
+FAKE = Path(__file__).parent / "fakes" / "fake_claude.py"
+
+
+class FakeClaudeCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        self.cwd = self.tmp / "cwd"
+        self.cwd.mkdir()
+        self.prompt_file = self.tmp / "worker.md"
+        self.prompt_file.write_text("system prompt")
+        self.log = self.tmp / "log.jsonl"
+        self.rules_path = self.tmp / "rules.json"
+        env = {
+            "SWARM_CLAUDE_BIN": str(FAKE),
+            "FAKE_CLAUDE_RULES": str(self.rules_path),
+            "FAKE_CLAUDE_LOG": str(self.log),
+        }
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def set_rules(self, rules):
+        self.rules_path.write_text(json.dumps(rules))
+
+    def logged(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def run_claude(self, prompt="hello", **kw):
+        kw.setdefault("model", "claude-haiku-5-5")
+        return claude_cli.run_claude(
+            prompt, cwd=self.cwd, system_prompt_file=self.prompt_file, **kw
+        )
+
+
+class TestRunClaude(FakeClaudeCase):
+    def test_parses_result_object(self):
+        self.set_rules([{"match": "hello", "result": "done!", "cost": 0.0123}])
+        res = self.run_claude()
+        self.assertEqual(res.text, "done!")
+        self.assertTrue(res.session_id.startswith("sess-"))
+        self.assertAlmostEqual(res.cost_usd, 0.0123)
+        self.assertFalse(res.is_error)
+        self.assertIsNone(res.error)
+
+    def test_parses_event_list(self):
+        events = [
+            {"type": "system", "subtype": "init"},
+            {"type": "result", "result": "first", "session_id": "s-a", "total_cost_usd": 0.5},
+            {"type": "assistant", "message": "x"},
+            {"type": "result", "result": "final", "session_id": "s-b", "total_cost_usd": 0.25,
+             "is_error": False},
+            {"type": "system", "subtype": "trailer"},
+        ]
+        self.set_rules([{"match": "hello", "raw_stdout": json.dumps(events)}])
+        res = self.run_claude()
+        self.assertEqual(res.text, "final")
+        self.assertEqual(res.session_id, "s-b")
+        self.assertAlmostEqual(res.cost_usd, 0.25)
+        self.assertFalse(res.is_error)
+
+    def test_flags_passed(self):
+        self.set_rules([{"match": "hello", "result": "ok"}])
+        self.run_claude(
+            tools=[],
+            allowed_tools=["Read", "Bash(./gradlew *)"],
+            disallowed_tools=["Agent", "AskUserQuestion"],
+            permission_mode="acceptEdits",
+            max_budget_usd=1.5,
+        )
+        argv = self.logged()[0]["argv"]
+        self.assertEqual(argv[argv.index("--model") + 1], "claude-haiku-5-5")
+        self.assertIn("--disable-slash-commands", argv)
+        self.assertEqual(argv[argv.index("--output-format") + 1], "json")
+        self.assertEqual(argv[argv.index("-p") + 1], "hello")
+        self.assertEqual(
+            argv[argv.index("--append-system-prompt-file") + 1], str(self.prompt_file)
+        )
+        i = argv.index("--tools")
+        self.assertEqual(argv[i + 1], "")
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "acceptEdits")
+        self.assertEqual(argv[argv.index("--max-budget-usd") + 1], "1.5")
+        i = argv.index("--allowedTools")
+        self.assertEqual(argv[i + 1 : i + 3], ["Read", "Bash(./gradlew *)"])
+        i = argv.index("--disallowedTools")
+        self.assertEqual(argv[i + 1 : i + 3], ["Agent", "AskUserQuestion"])
+        self.assertEqual(self.logged()[0]["cwd"], str(self.cwd.resolve()))
+
+    def test_tools_list_and_omitted(self):
+        self.set_rules([{"match": "hello", "result": "ok"}])
+        self.run_claude(tools=["Read", "Grep", "Glob"])
+        self.run_claude()
+        first, second = [e["argv"] for e in self.logged()]
+        i = first.index("--tools")
+        self.assertEqual(first[i + 1 : i + 4], ["Read", "Grep", "Glob"])
+        self.assertNotIn("--tools", second)
+        self.assertNotIn("--resume", second)
+
+    def test_resume_keeps_session(self):
+        self.set_rules([{"match": "hello", "result": "ok"}])
+        res = self.run_claude(resume="sess-1")
+        argv = self.logged()[0]["argv"]
+        self.assertEqual(argv[argv.index("--resume") + 1], "sess-1")
+        self.assertEqual(res.session_id, "sess-1")
+
+    def test_cli_error_not_raised(self):
+        self.set_rules([{"match": "hello", "raw_stdout": "boom, not json", "exit": 2}])
+        res = self.run_claude()
+        self.assertTrue(res.is_error)
+        self.assertTrue(res.error)
+
+    def test_json_is_error_flag(self):
+        self.set_rules([{"match": "hello", "result": "bad", "is_error": True}])
+        res = self.run_claude()
+        self.assertTrue(res.is_error)
+        self.assertTrue(res.error)
+
+    def test_timeout_not_raised(self):
+        self.set_rules([{"match": "hello", "result": "ok", "sleep": 5}])
+        res = self.run_claude(timeout_s=1)
+        self.assertTrue(res.is_error)
+        self.assertIn("timeout", res.error.lower())
+
+    def test_missing_binary_not_raised(self):
+        with mock.patch.dict(os.environ, {"SWARM_CLAUDE_BIN": str(self.tmp / "nope")}):
+            res = self.run_claude()
+        self.assertTrue(res.is_error)
+
+
+class TestFakeClaude(FakeClaudeCase):
+    def test_write_creates_files_and_matches_prompt_file_basename(self):
+        self.set_rules([
+            {"match": "nomatch", "result": "wrong"},
+            {"match": "worker.md", "result": "by-basename", "write": {"a/b.txt": "hi"}},
+        ])
+        res = self.run_claude()
+        self.assertEqual(res.text, "by-basename")
+        self.assertEqual((self.cwd / "a" / "b.txt").read_text(), "hi")
+
+
+class TestExtractJson(unittest.TestCase):
+    def test_extract_json_fenced_and_bare(self):
+        fenced = 'intro\n```json\n{"a": 1}\n```\nmid\n```json\n{"b": {"c": 2}}\n```\nbye'
+        self.assertEqual(claude_cli.extract_json(fenced), {"b": {"c": 2}})
+        bare = 'Result follows {"x": 1} and finally {"ok": true, "n": {"k": "}"}}'
+        self.assertEqual(claude_cli.extract_json(bare), {"ok": True, "n": {"k": "}"}})
+        self.assertIsNone(claude_cli.extract_json("no json here { nope"))
+        self.assertIsNone(claude_cli.extract_json(""))
+
+
+if __name__ == "__main__":
+    unittest.main()

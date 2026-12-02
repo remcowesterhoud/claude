@@ -27,6 +27,8 @@
 /plugins/
 /ide/
 .DS_Store
+# CVE verdicts on unpatched versions must not be pushed (/cve learning state)
+/skills/cve/state/
 
 # Tool-managed skill dirs (Superset plugin, claude.ai synced skills, deletion trash)
 /skills/.trash/

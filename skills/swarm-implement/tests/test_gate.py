@@ -187,6 +187,37 @@ class WorktreeTest(unittest.TestCase):
         self.assertEqual(git_ops.changed_files(wt, self.base), [])
         self.assertFalse((wt / "New.java").exists())
 
+    def test_diff_exclude_pathspecs(self):
+        wt = self.tmp / "wt-x"
+        git_ops.create_worktree(self.repo, wt, None, self.base)
+        _write(wt, "mod-a/src/main/java/x/A.java")
+        _write(wt, "docs/superpowers/plans/x.md", "plan\n")
+        _write(wt, ".superpowers/sdd/notes.md", "notes\n")
+        exclude = ["docs/superpowers", ".superpowers"]
+        for text in (git_ops.diff(wt, self.base), git_ops.diffstat(wt, self.base)):
+            self.assertIn("docs/superpowers/plans/x.md", text)
+        for text in (git_ops.diff(wt, self.base, exclude=exclude),
+                     git_ops.diffstat(wt, self.base, exclude=exclude)):
+            self.assertIn("A.java", text)
+            self.assertNotIn("superpowers", text)
+
+    def test_committed_only_ignores_uncommitted_and_untracked(self):
+        wt = self.tmp / "wt-c"
+        git_ops.create_worktree(self.repo, wt, None, self.base)
+        _write(wt, "Committed.java", "class Committed {}\n")
+        git_ops.commit_all(wt, "commit")
+        _write(wt, "Untracked.java", "class Untracked {}\n")
+        (wt / "build.gradle").write_text("// edited, uncommitted\n")
+        text = git_ops.diff(wt, self.base, committed_only=True)
+        self.assertIn("Committed.java", text)
+        self.assertNotIn("Untracked.java", text)
+        self.assertNotIn("edited, uncommitted", text)
+        stat = git_ops.diffstat(wt, self.base, committed_only=True)
+        self.assertIn("Committed.java", stat)
+        self.assertNotIn("Untracked.java", stat)
+        status = subprocess_out(wt, "status", "--porcelain")
+        self.assertIn("?? Untracked.java", status)  # not intent-to-added
+
     def test_branch_worktree_and_removal(self):
         wt = self.tmp / "wt-b"
         git_ops.create_worktree(self.repo, wt, "swarm/test", self.base)

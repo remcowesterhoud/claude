@@ -103,6 +103,30 @@ class CompareCase(unittest.TestCase):
 
 
 class TestCompare(CompareCase):
+    def test_planning_artifacts_and_gate_outputs_hidden_from_comparator(self):
+        self.make_branch("feature/with-docs", {
+            "mod-a/src/main/java/x/N.java": f"package x;\nclass N {{ /* {NORMAL_MARKER} */ }}\n",
+            "mod-a/src/test/java/io/x/NormalTest.java": "package io.x;\nclass NormalTest {}\n",
+            "docs/superpowers/plans/x.md": "SECRET_PLAN_TEXT\n",
+            ".superpowers/sdd/notes.md": "SECRET_SDD_TEXT\n",
+        })
+        self.set_rules([{"match": "comparator.md", "result": fenced({"winner": "A"})}])
+        compare.run_compare(self.run_dir, "feature/with-docs", rng=FixedRng(0.1))
+        for call in self.calls():
+            prompt = call["prompt"]
+            self.assertIn(NORMAL_MARKER, prompt)
+            self.assertNotIn("superpowers", prompt)
+            self.assertNotIn("SECRET_", prompt)
+
+    def test_gate_outputs_never_enter_comparator_diff(self):
+        self.set_rules([{"match": "comparator.md", "result": fenced({"winner": "A"})}])
+        wrapper = self.tmp / "littering_gradle.sh"  # fake gate that litters an untracked file
+        wrapper.write_text("#!/bin/sh\necho GATE_OUTPUT > gate-output.txt\nexit 0\n")
+        wrapper.chmod(0o755)
+        self.compare(gradle=[str(wrapper)])
+        for call in self.calls():
+            self.assertNotIn("gate-output", call["prompt"])
+
     def test_labels_swapped_and_blind(self):
         self.set_rules([{"match": "comparator.md", "result": fenced({"winner": "A"}), "cost": 1.0}])
         result = self.compare()

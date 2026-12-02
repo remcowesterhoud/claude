@@ -12,6 +12,8 @@ from .gate import run_gate
 
 COMPARATOR_TOOLS = ["Read", "Grep", "Glob"]
 ARMS = ("swarm", "normal")
+# Planning artifacts would reveal which arm used the superpowers flow; keep them out of the diffs.
+DIFF_EXCLUDE = ["docs/superpowers", ".superpowers"]
 
 
 def _fence(text: str) -> str:
@@ -87,11 +89,11 @@ def run_compare(run_dir: Path, normal_branch: str, rng: random.Random | None = N
         _fresh_worktree(repo, wt["normal"], normal_branch)
         created.append(wt["normal"])
         gate = run_gate(wt["normal"], base, gradle)
-        normal_diff = git_ops.diff(wt["normal"], base)
+        normal_diff = git_ops.diff(wt["normal"], base, exclude=DIFF_EXCLUDE, committed_only=True)
 
         _fresh_worktree(repo, wt["swarm"], swarm["winner_branch"])
         created.append(wt["swarm"])
-        swarm_diff = git_ops.diff(wt["swarm"], base)
+        swarm_diff = git_ops.diff(wt["swarm"], base, exclude=DIFF_EXCLUDE, committed_only=True)
 
         _fresh_worktree(repo, wt["base"], base)
         created.append(wt["base"])

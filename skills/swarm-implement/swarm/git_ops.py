@@ -41,14 +41,26 @@ def _intent_to_add(worktree: Path) -> None:
     _git(worktree, "add", "-N", ".")
 
 
-def diff(worktree: Path, base: str) -> str:
-    _intent_to_add(worktree)
-    return _git(worktree, "diff", "--no-renames", base)
+def _exclude_pathspecs(exclude: list[str] | None) -> list[str]:
+    return ["--", ".", *(f":(exclude){p}" for p in exclude)] if exclude else []
 
 
-def diffstat(worktree: Path, base: str) -> str:
-    _intent_to_add(worktree)
-    return _git(worktree, "diff", "--no-renames", "--stat", base)
+def _diff_args(base: str, committed_only: bool) -> list[str]:
+    # committed_only: base..HEAD, skipping `add -N`, so untracked files and gate outputs stay out.
+    return ["diff", "--no-renames", base, "HEAD"] if committed_only else ["diff", "--no-renames", base]
+
+
+def diff(worktree: Path, base: str, exclude: list[str] | None = None, committed_only: bool = False) -> str:
+    if not committed_only:
+        _intent_to_add(worktree)
+    return _git(worktree, *_diff_args(base, committed_only), *_exclude_pathspecs(exclude))
+
+
+def diffstat(worktree: Path, base: str, exclude: list[str] | None = None, committed_only: bool = False) -> str:
+    if not committed_only:
+        _intent_to_add(worktree)
+    args = _diff_args(base, committed_only)
+    return _git(worktree, *args[:2], "--stat", *args[2:], *_exclude_pathspecs(exclude))
 
 
 def changed_files(worktree: Path, base: str) -> list[str]:

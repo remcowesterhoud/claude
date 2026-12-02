@@ -59,9 +59,12 @@ def _one_run(prompt: str, labels: dict[str, str], cwd: Path) -> tuple[dict, floa
         label = None
     arm = None if label is None else "tie" if label == "tie" else labels[label]
     scores = parsed.get("scores") if parsed else None
+    rationale = parsed.get("rationale") if parsed else None
     run = {
         "labels": labels, "winner_label": label, "winner_arm": arm,
         "scores": scores if isinstance(scores, dict) else None,
+        "rationale": rationale if isinstance(rationale, str) else None,
+        "session_id": res.session_id,
     }
     return run, res.cost_usd
 
@@ -116,7 +119,10 @@ def run_compare(run_dir: Path, normal_branch: str, rng: random.Random | None = N
             _remove(repo, path)
 
     arms = [r["winner_arm"] for r in runs]
-    verdict = arms[0] if arms[0] == arms[1] and arms[0] in ARMS else "tie"
+    if arms[0] is None and arms[1] is None:
+        verdict = "inconclusive"  # nothing usable from either comparator run
+    else:
+        verdict = arms[0] if arms[0] == arms[1] and arms[0] in ARMS else "tie"
     result = {
         "verdict": verdict,
         "normal_gate": {"passed": gate.passed, "reason": gate.reason},

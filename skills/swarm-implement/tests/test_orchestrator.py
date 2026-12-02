@@ -146,6 +146,7 @@ class TestRunSwarm(OrchestratorCase):
             self.assertTrue(by_id[f]["pre_refine_sha"])
 
         self.assertEqual(res["winner"], "w02")
+        self.assertEqual(res["winner_rationale"], "best")
         self.assertEqual(res["winner_branch"], f"swarm/{self.run_id}/w02")
         self.assertTrue(self.branch_exists(res["winner_branch"]))
         for wid in by_id:
@@ -275,6 +276,7 @@ class TestRunSwarm(OrchestratorCase):
         finalists = sorted(w["id"] for w in res["workers"] if w["finalist"])
         self.assertEqual(finalists, ["w01", "w02", "w03"])
         self.assertEqual(res["winner"], "w01")
+        self.assertIsNone(res["winner_rationale"])
         self.assertTrue(self.branch_exists(res["winner_branch"]))
 
     def test_shortlist_validation_tops_up(self):

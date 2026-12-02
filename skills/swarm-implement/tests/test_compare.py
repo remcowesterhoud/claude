@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from swarm import compare, git_ops
+from swarm.claude_cli import ClaudeResult
 from tests.helpers import git, head_sha, make_repo
 
 FAKE = Path(__file__).parent / "fakes" / "fake_claude.py"
@@ -180,14 +181,34 @@ class TestCompare(CompareCase):
         self.assertEqual(result["verdict"], "tie")
         self.assertEqual([r["winner_arm"] for r in result["runs"]], ["swarm", "normal"])
 
-    def test_unparseable_run_is_tie(self):
+    def test_unparseable_runs_are_inconclusive(self):
         self.set_rules([{"match": "comparator.md", "result": "I refuse to answer in JSON"}])
         result = self.compare()
-        self.assertEqual(result["verdict"], "tie")
+        self.assertEqual(result["verdict"], "inconclusive")
         for run in result["runs"]:
             self.assertIsNone(run["winner_label"])
             self.assertIsNone(run["winner_arm"])
             self.assertIsNone(run["scores"])
+
+    def test_one_parseable_one_unparseable_run_is_tie(self):
+        good = ClaudeResult(text=fenced({"winner": "A"}), session_id="s1", cost_usd=0.1, is_error=False, error=None)
+        bad = ClaudeResult(text="boom", session_id="s2", cost_usd=0.1, is_error=True, error="boom")
+        with mock.patch("swarm.compare.run_claude", side_effect=[good, bad]):
+            result = self.compare()
+        self.assertEqual(result["verdict"], "tie")
+        self.assertEqual([r["winner_arm"] for r in result["runs"]], ["swarm", None])
+
+    def test_runs_record_rationale_and_session_id(self):
+        self.set_rules([{"match": "comparator.md",
+                         "result": fenced({"winner": "A", "rationale": "A handles the edge case"})}])
+        result = self.compare()
+        for run in result["runs"]:
+            self.assertEqual(run["rationale"], "A handles the edge case")
+            self.assertTrue(run["session_id"])
+        self.set_rules([{"match": "comparator.md", "result": "no json", "is_error": False}])
+        for run in self.compare()["runs"]:
+            self.assertIsNone(run["rationale"])
+            self.assertTrue(run["session_id"])  # kept even when unparseable
 
     def test_tie_answers_are_tie(self):
         scores = {"A": {"correctness": 4}, "B": {"correctness": 4}}
@@ -197,10 +218,10 @@ class TestCompare(CompareCase):
         self.assertEqual([r["winner_arm"] for r in result["runs"]], ["tie", "tie"])
         self.assertEqual(result["runs"][0]["scores"], scores)
 
-    def test_comparator_error_is_tie(self):
+    def test_comparator_errors_are_inconclusive(self):
         self.set_rules([{"match": "comparator.md", "result": "boom", "is_error": True}])
         result = self.compare()
-        self.assertEqual(result["verdict"], "tie")
+        self.assertEqual(result["verdict"], "inconclusive")
         self.assertIsNone(result["runs"][0]["winner_arm"])
 
     def test_no_contest_when_swarm_failed(self):

@@ -174,7 +174,8 @@ def run_swarm(
     survivors = sorted(wid for wid, g in gates.items() if g.passed)
     result: dict = {
         "status": "failed", "reason": "no worker passed the gate", "winner": None, "winner_branch": None,
-        "cost_usd": 0.0, "calls": 0, "judge_session_id": None, "judge_fallbacks": fallbacks,
+        "winner_rationale": None, "cost_usd": 0.0, "calls": 0, "judge_session_id": None,
+        "judge_fallbacks": fallbacks,
         "workers": list(records.values()),
     }
     winner: str | None = None
@@ -307,6 +308,8 @@ def _judge_and_refine(run_dir, base, wt, records, reports, gates, survivors, met
     data, problem = judge("PHASE: pick\n\n" + "\n\n".join(sections))
     pick = data.get("winner") if data else None
     if isinstance(pick, str) and pick in finalists:
+        rationale = data.get("rationale")
+        result["winner_rationale"] = rationale if isinstance(rationale, str) else None
         return pick
     fallbacks.append(f"pick: {problem or 'winner not a valid finalist'}, used first finalist by ID")
     return finalists[0]

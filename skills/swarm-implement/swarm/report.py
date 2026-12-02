@@ -98,6 +98,7 @@ def build_report(
         raise ValueError(f"marks missing from marks.json: {', '.join(missing)}; run `swarm_cli.py mark` first")
     start, swarm_started, ready = (datetime.fromisoformat(marks[n]) for n in ("start", *MARK_NAMES))
 
+    log_path = Path(log_path)
     sid = meta["session_id"]
     shared = session_cost(sid, start, swarm_started, projects_root)
     normal = session_cost(sid, swarm_started, ready, projects_root)
@@ -117,7 +118,14 @@ def build_report(
         "swarm_reason": swarm.get("reason"),
         "judge_fallbacks": swarm.get("judge_fallbacks") or [],
         "winner_branch": swarm.get("winner_branch"),
+        "winner_rationale": swarm.get("winner_rationale"),
         "normal_branch": meta.get("normal_branch"),
+        "run_dir": str(run_dir),
+        "log_path": str(log_path),
+        "comparator_runs": [
+            {k: r.get(k) for k in ("labels", "winner_label", "winner_arm", "rationale")}
+            for r in compare.get("runs") or []
+        ],
         "costs": {
             "shared_understanding": _usd(shared.total_usd),
             "normal_arm": _usd(normal.total_usd),
@@ -165,6 +173,15 @@ def render_markdown(report: dict) -> str:
     ]
     if report.get("judge_fallbacks"):
         lines.append(f"- Judge fallbacks: {'; '.join(report['judge_fallbacks'])}")
+    lines += [f"- Run directory: {report.get('run_dir') or 'unknown'}",
+              f"- Aggregate log: {report.get('log_path') or 'unknown'}"]
+    if report.get("winner_rationale"):
+        lines.append(f"- Judge rationale for the swarm winner: {report['winner_rationale']}")
+    for i, run in enumerate(report.get("comparator_runs") or [], 1):
+        labels = ", ".join(f"{k}={v}" for k, v in sorted((run.get("labels") or {}).items()))
+        lines.append(
+            f"- Comparator run {i} ({labels}): winner {run.get('winner_arm') or 'unparseable'}"
+            + (f"; {run['rationale']}" if run.get("rationale") else ""))
     if c["unpriced_models"]:
         lines += ["", "Unpriced models (cost NOT included in the totals above):"]
         lines += [f"- {m}: {t} tokens" for m, t in sorted(c["unpriced_models"].items())]

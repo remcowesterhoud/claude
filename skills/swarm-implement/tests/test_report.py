@@ -186,6 +186,32 @@ class MarkdownTest(unittest.TestCase):
             self.assertIn("swarm", md)
             self.assertIn("0.1235", md)
 
+    def test_markdown_includes_locations_and_rationales(self):
+        runs = [
+            {"labels": {"A": "swarm", "B": "normal"}, "winner_label": "A", "winner_arm": "swarm",
+             "rationale": "RATIONALE_ONE", "session_id": "c1", "scores": None},
+            {"labels": {"A": "normal", "B": "swarm"}, "winner_label": "B", "winner_arm": "swarm",
+             "rationale": "RATIONALE_TWO", "session_id": "c2", "scores": None},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = self._report(
+                tmp, swarm_result={
+                    "status": "ok", "reason": None, "winner": "w03", "winner_branch": "swarm/x/w03",
+                    "winner_rationale": "JUDGE_RATIONALE", "cost_usd": 0.1, "calls": 3,
+                    "judge_fallbacks": [], "workers": []},
+                compare_result={"verdict": "swarm", "normal_gate": None, "runs": runs, "cost_usd": 0.5})
+            md = report.render_markdown(rep)
+            self.assertIn(str(Path(tmp) / "run"), md)
+            self.assertIn(str(Path(tmp) / "log.jsonl"), md)
+            for text in ("RATIONALE_ONE", "RATIONALE_TWO", "JUDGE_RATIONALE"):
+                self.assertIn(text, md)
+            self.assertEqual(rep["winner_rationale"], "JUDGE_RATIONALE")
+
+    def test_markdown_tolerates_missing_rationales(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            md = report.render_markdown(self._report(tmp))
+            self.assertNotIn("None", md.replace("none", ""))
+
     def test_markdown_no_contest_not_gated(self):
         with tempfile.TemporaryDirectory() as tmp:
             rep = self._report(tmp, swarm_result={

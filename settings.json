@@ -61,6 +61,15 @@
             "async": true
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.claude/scripts/context-guard.py\"",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "Stop": [
@@ -243,7 +252,6 @@
     }
   },
   "effortLevel": "xhigh",
-  "advisorModel": "opus",
   "skipAutoPermissionPrompt": true,
   "autoMode": {
     "environment": [

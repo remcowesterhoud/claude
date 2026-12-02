@@ -85,6 +85,19 @@ def _usd(value) -> float:
     return round(float(value or 0.0), 4)
 
 
+def _arm_cost(path: Path, result: dict, status) -> tuple[float | None, str | None]:
+    """(cost, note). A missing result file is unknown, not $0; a crashed run's cost is only partial."""
+    if not path.exists():
+        return None, "unknown (no result)"
+    return _usd(result.get("cost_usd")), "partial: run crashed" if status == "crashed" else None
+
+
+def _cost_cell(value: float | None, note: str | None) -> str:
+    if value is None:
+        return note or "unknown"
+    return f"{value:.4f}" + (f" ({note})" if note else "")
+
+
 def build_report(
     run_dir: Path,
     projects_root: Path = config.PROJECTS_ROOT,
@@ -109,10 +122,13 @@ def build_report(
 
     swarm = _read_json(run_dir / "swarm_result.json")
     compare = _read_json(run_dir / "compare_result.json")
+    swarm_cost, swarm_note = _arm_cost(run_dir / "swarm_result.json", swarm, swarm.get("status"))
+    compare_cost, compare_note = _arm_cost(run_dir / "compare_result.json", compare, compare.get("verdict"))
     rep = {
         "run_id": meta["run_id"],
         "issue_ref": meta["issue_ref"],
         "verdict": compare.get("verdict", "not_run"),
+        "verdict_reason": compare.get("reason"),
         "normal_gate": compare.get("normal_gate"),
         "swarm_status": swarm.get("status", "not_run"),
         "swarm_reason": swarm.get("reason"),
@@ -129,8 +145,10 @@ def build_report(
         "costs": {
             "shared_understanding": _usd(shared.total_usd),
             "normal_arm": _usd(normal.total_usd),
-            "swarm_arm": _usd(swarm.get("cost_usd")),
-            "comparison": _usd(compare.get("cost_usd")),
+            "swarm_arm": swarm_cost,
+            "swarm_arm_note": swarm_note,
+            "comparison": compare_cost,
+            "comparison_note": compare_note,
             "unpriced_models": unpriced,
         },
     }
@@ -160,12 +178,12 @@ def render_markdown(report: dict) -> str:
         "|---|---|",
         f"| Shared understanding | {c['shared_understanding']:.4f} |",
         f"| Normal arm | {c['normal_arm']:.4f} |",
-        f"| Swarm arm | {c['swarm_arm']:.4f} |",
-        f"| Comparison | {c['comparison']:.4f} |",
+        f"| Swarm arm | {_cost_cell(c['swarm_arm'], c.get('swarm_arm_note'))} |",
+        f"| Comparison | {_cost_cell(c['comparison'], c.get('comparison_note'))} |",
         "",
         "Shared understanding cost is charged to neither arm.",
         "",
-        f"- Verdict: **{report['verdict']}**",
+        f"- Verdict: **{report['verdict']}**" + (f" ({report['verdict_reason']})" if report.get("verdict_reason") else ""),
         f"- Normal arm gate: {gate_text}",
         f"- Swarm status: {status}",
         f"- Swarm winner branch: {report.get('winner_branch') or 'none'}",

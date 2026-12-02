@@ -5,9 +5,10 @@ import json
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from pathlib import Path
 
-from . import config, git_ops
+from . import claude_cli, config, git_ops
 from .cards import build_card, parse_worker_report
 from .claude_cli import ClaudeResult, extract_json, run_claude
 from .gate import GateResult, run_gate
@@ -31,6 +32,7 @@ class _Meter:
         self.budget = budget_usd
         self.cost = 0.0
         self.calls = 0
+        self.budget_exhausted = False
         self._lock = threading.Lock()
 
     def remaining(self) -> float | None:
@@ -42,6 +44,7 @@ class _Meter:
         remaining = self.remaining()
         if remaining is not None:
             if remaining <= 0:
+                self.budget_exhausted = True
                 return None
             kw["max_budget_usd"] = round(remaining, 4)
         res = run_claude(prompt, **kw)
@@ -49,6 +52,21 @@ class _Meter:
             self.cost += res.cost_usd
             self.calls += 1
         return res
+
+
+@contextmanager
+def _pool(max_workers: int):
+    """ThreadPoolExecutor that, on any exception in its body, drops queued work and kills running calls
+    instead of waiting for them (a crashed run must not keep spending)."""
+    pool = ThreadPoolExecutor(max_workers=max_workers)
+    try:
+        yield pool
+    except BaseException:
+        pool.shutdown(wait=False, cancel_futures=True)
+        claude_cli.kill_all_children()
+        raise
+    finally:
+        pool.shutdown(wait=True)
 
 
 def _gate_dict(gate: GateResult) -> dict:
@@ -134,70 +152,85 @@ def run_swarm(
         records[wid]["error"] = error
         records[wid]["gate"] = {"passed": False, "reason": error}
 
-    # 1. Worktrees, sequentially (git worktree add locks shared state).
-    for wid in ids:
-        try:
-            git_ops.create_worktree(repo, wt[wid], records[wid]["branch"], base)
-            created.add(wid)
-        except (subprocess.CalledProcessError, OSError) as e:
-            fail(wid, f"worktree creation failed: {e}")
-
-    # 2. Workers in parallel; commit + gate in this thread as each one finishes.
-    prompt = issue + "\n\n## Clarifications\n" + qa
-    with ThreadPoolExecutor(max_workers=pool_size) as pool:
-        futures = {pool.submit(meter.call, prompt, **_worker_kwargs(wt[wid])): wid for wid in ids if wid in created}
-        for fut in as_completed(futures):
-            wid = futures[fut]
-            rec, res = records[wid], fut.result()
-            if res is None:
-                fail(wid, BUDGET_EXHAUSTED)
-                continue
-            rec["session_id"], rec["cost_usd"] = res.session_id, res.cost_usd
-            if res.is_error:
-                fail(wid, res.error or "worker call failed")
-                continue
-            sha = git_ops.commit_all(wt[wid], f"swarm {wid}: implement issue")
-            if sha is None:
-                # A worker that committed its own work leaves the tree clean but HEAD moved.
-                head = git_ops.head_sha(wt[wid])
-                if head == base:
-                    fail(wid, "no changes")
-                    continue
-                sha = head
-            rec["pre_refine_sha"] = sha
-            reports[wid] = parse_worker_report(res.text)
-            gate = run_gate(wt[wid], base, gradle)
-            git_ops.clean_untracked(wt[wid])  # gate outputs must not be swept into the refinement commit
-            gates[wid] = gate
-            rec["gate"] = _gate_dict(gate)
-
-    survivors = sorted(wid for wid, g in gates.items() if g.passed)
     result: dict = {
         "status": "failed", "reason": "no worker passed the gate", "winner": None, "winner_branch": None,
         "winner_rationale": None, "cost_usd": 0.0, "calls": 0, "judge_session_id": None,
-        "judge_fallbacks": fallbacks,
+        "judge_fallbacks": fallbacks, "budget_exhausted": False, "cleanup_errors": [],
         "workers": list(records.values()),
     }
     winner: str | None = None
+    crash: BaseException | None = None
+    restore_signals = claude_cli.install_termination_handlers()
+    try:
+        # 1. Worktrees, sequentially (git worktree add locks shared state).
+        for wid in ids:
+            try:
+                git_ops.create_worktree(repo, wt[wid], records[wid]["branch"], base)
+                created.add(wid)
+            except (subprocess.CalledProcessError, OSError) as e:
+                fail(wid, f"worktree creation failed: {e}")
 
-    if survivors:
-        winner = _judge_and_refine(
-            run_dir, base, wt, records, reports, gates, survivors, meter, pool_size, gradle,
-            fallbacks, result,
-        )
-        result["status"], result["reason"] = "ok", None
-        result["winner"] = winner
-        result["winner_branch"] = records[winner]["branch"]
+        # 2. Workers in parallel; commit + gate in this thread as each one finishes.
+        prompt = issue + "\n\n## Clarifications\n" + qa
+        with _pool(pool_size) as pool:
+            futures = {pool.submit(meter.call, prompt, **_worker_kwargs(wt[wid])): wid
+                       for wid in ids if wid in created}
+            for fut in as_completed(futures):
+                wid = futures[fut]
+                rec, res = records[wid], fut.result()
+                if res is None:
+                    fail(wid, BUDGET_EXHAUSTED)
+                    continue
+                rec["session_id"], rec["cost_usd"] = res.session_id, res.cost_usd
+                if res.is_error:
+                    fail(wid, res.error or "worker call failed")
+                    continue
+                sha = git_ops.commit_all(wt[wid], f"swarm {wid}: implement issue")
+                if sha is None:
+                    # A worker that committed its own work leaves the tree clean but HEAD moved.
+                    head = git_ops.head_sha(wt[wid])
+                    if head == base:
+                        fail(wid, "no changes")
+                        continue
+                    sha = head
+                rec["pre_refine_sha"] = sha
+                reports[wid] = parse_worker_report(res.text)
+                gate = run_gate(wt[wid], base, gradle)
+                git_ops.clean_untracked(wt[wid])  # gate outputs must not be swept into the refinement commit
+                gates[wid] = gate
+                rec["gate"] = _gate_dict(gate)
 
-    # Cleanup: drop every worktree; keep only the winner's branch.
-    for wid in created:
-        try:
-            git_ops.remove_worktree(repo, wt[wid], delete_branch=None if wid == winner else records[wid]["branch"])
-        except subprocess.CalledProcessError:
-            pass
-
-    result["cost_usd"], result["calls"] = meter.cost, meter.calls
-    (run_dir / "swarm_result.json").write_text(json.dumps(result, indent=2))
+        survivors = sorted(wid for wid, g in gates.items() if g.passed)
+        if survivors:
+            winner = _judge_and_refine(
+                run_dir, base, wt, records, reports, gates, survivors, meter, pool_size, gradle,
+                fallbacks, result,
+            )
+            result["status"], result["reason"] = "ok", None
+            result["winner"] = winner
+            result["winner_branch"] = records[winner]["branch"]
+    except BaseException as e:  # noqa: BLE001 - includes SystemExit from the signal handler; re-raised below
+        crash = e
+        raise
+    finally:
+        if crash is not None:
+            result["status"], result["reason"] = "crashed", f"{type(crash).__name__}: {crash}"
+            result["winner"] = result["winner_branch"] = None
+        # Drop every worktree. Keep the winner's branch; after a crash keep all branches (the work is
+        # all there is left of the spend).
+        for wid in sorted(created):
+            keep = crash is not None or wid == winner
+            try:
+                git_ops.remove_worktree(repo, wt[wid], delete_branch=None if keep else records[wid]["branch"])
+            except subprocess.CalledProcessError as e:
+                detail = (e.stderr or "").strip() or str(e)
+                result["cleanup_errors"].append(f"{wid}: {detail}")
+            except Exception as e:  # noqa: BLE001 - recorded, never allowed to lose the result file
+                result["cleanup_errors"].append(f"{wid}: {type(e).__name__}: {e}")
+        result["cost_usd"], result["calls"] = meter.cost, meter.calls
+        result["budget_exhausted"] = meter.budget_exhausted
+        (run_dir / "swarm_result.json").write_text(json.dumps(result, indent=2))
+        restore_signals()
     return result
 
 
@@ -267,7 +300,7 @@ def _judge_and_refine(run_dir, base, wt, records, reports, gates, survivors, met
         )
         return meter.call(text, resume=sid, **_worker_kwargs(wt[wid]))
 
-    with ThreadPoolExecutor(max_workers=min(pool_size, len(finalists))) as pool:
+    with _pool(min(pool_size, len(finalists))) as pool:
         futures = {pool.submit(refine, wid): wid for wid in finalists}
         outcomes = {futures[f]: f.result() for f in as_completed(futures)}
 

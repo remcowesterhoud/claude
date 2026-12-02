@@ -5,7 +5,7 @@ from pathlib import Path
 
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, errors="replace"
     ).stdout
 
 

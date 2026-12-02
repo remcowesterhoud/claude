@@ -212,6 +212,45 @@ class MarkdownTest(unittest.TestCase):
             md = report.render_markdown(self._report(tmp))
             self.assertNotIn("None", md.replace("none", ""))
 
+    def test_missing_swarm_result_is_unknown_not_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = make_run(tmp)
+            (run_dir / "swarm_result.json").unlink()
+            rep = report.build_report(run_dir, projects_root=make_projects(tmp),
+                                      log_path=Path(tmp) / "log.jsonl")
+            self.assertIsNone(rep["costs"]["swarm_arm"])
+            self.assertEqual(rep["costs"]["swarm_arm_note"], "unknown (no result)")
+            md = report.render_markdown(rep)
+            self.assertIn("| Swarm arm | unknown (no result) |", md)
+            self.assertNotIn("| Swarm arm | 0.0000", md)
+
+    def test_crashed_swarm_shows_partial_cost(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = self._report(tmp, swarm_result={
+                "status": "crashed", "reason": "SystemExit: 143", "winner": None, "winner_branch": None,
+                "cost_usd": 0.25, "calls": 4, "judge_fallbacks": [], "workers": []})
+            self.assertEqual(rep["costs"]["swarm_arm"], 0.25)
+            md = report.render_markdown(rep)
+            self.assertIn("| Swarm arm | 0.2500 (partial: run crashed) |", md)
+            self.assertIn("SystemExit: 143", md)
+
+    def test_missing_and_crashed_comparison(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = make_run(tmp)
+            (run_dir / "compare_result.json").unlink()
+            rep = report.build_report(run_dir, projects_root=make_projects(tmp),
+                                      log_path=Path(tmp) / "log.jsonl")
+            self.assertIsNone(rep["costs"]["comparison"])
+            self.assertIn("| Comparison | unknown (no result) |", report.render_markdown(rep))
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = self._report(tmp, compare_result={
+                "verdict": "crashed", "reason": "RuntimeError: x", "normal_gate": None,
+                "runs": [], "cost_usd": 0.75})
+            self.assertEqual(rep["costs"]["comparison"], 0.75)
+            md = report.render_markdown(rep)
+            self.assertIn("| Comparison | 0.7500 (partial: run crashed) |", md)
+            self.assertIn("**crashed** (RuntimeError: x)", md)
+
     def test_markdown_no_contest_not_gated(self):
         with tempfile.TemporaryDirectory() as tmp:
             rep = self._report(tmp, swarm_result={

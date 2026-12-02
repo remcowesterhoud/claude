@@ -106,7 +106,7 @@ def run_gate(worktree: Path, base: str, gradle: list[str] | None = None, timeout
         try:
             proc = subprocess.run(
                 cmd, cwd=worktree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, timeout=timeout_s, env=env,
+                text=True, errors="replace", timeout=timeout_s, env=env,
             )
             output += proc.stdout or ""
             ok = proc.returncode == 0

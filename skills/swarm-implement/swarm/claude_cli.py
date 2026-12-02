@@ -4,12 +4,77 @@ import os
 import re
 import signal
 import subprocess
+import threading
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config, costs
+
+
+# Process groups of live children (each is started in its own session), so a signal handler can
+# kill them. RLock: the handler runs in the main thread and may interrupt a registry update there.
+KILL_GRACE_S = 5.0
+_lock = threading.RLock()
+_children: set[int] = set()
+_aborted = threading.Event()
+
+
+def clear_abort() -> None:
+    """Allow new calls again after kill_all_children() (which refuses new ones, so queued work can't relaunch)."""
+    _aborted.clear()
+
+
+def _signal_group(pgid: int, sig: int) -> None:
+    try:
+        os.killpg(pgid, sig)
+    except OSError:
+        pass
+
+
+def kill_all_children() -> None:
+    """SIGTERM every live child's process group, then SIGKILL after KILL_GRACE_S. Blocks new calls."""
+    _aborted.set()
+    with _lock:
+        pgids = sorted(_children)
+    for pgid in pgids:
+        _signal_group(pgid, signal.SIGTERM)
+    deadline = time.monotonic() + KILL_GRACE_S
+    while time.monotonic() < deadline:
+        with _lock:
+            if not _children:
+                break
+        time.sleep(0.05)
+    for pgid in pgids:
+        _signal_group(pgid, signal.SIGKILL)
+
+
+def install_termination_handlers():
+    """On SIGTERM/SIGHUP: kill children, then SystemExit(143) so `finally` blocks run.
+
+    Only in the main thread (signal.signal raises elsewhere). Returns a callable restoring the old handlers."""
+    clear_abort()
+    if threading.current_thread() is not threading.main_thread():
+        return lambda: None
+    fired = False
+
+    def handler(signum, frame):
+        nonlocal fired
+        if fired:  # a second signal must not interrupt the cleanup the first one triggered
+            return
+        fired = True
+        kill_all_children()
+        raise SystemExit(143)
+
+    old = {sig: signal.signal(sig, handler) for sig in (signal.SIGTERM, signal.SIGHUP)}
+
+    def restore():
+        for sig, previous in old.items():
+            signal.signal(sig, previous)
+
+    return restore
 
 
 # Variables that tie a child to the parent Claude Code session; children must not inherit them.
@@ -123,13 +188,18 @@ def run_claude(
                        disallowed_tools, permission_mode, resume, new_session, max_budget_usd)
     started = _now()
     windowed_from = started if resume else None
-    try:
-        proc = subprocess.Popen(
-            argv, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, start_new_session=True, env=_child_env(),
-        )
-    except OSError as e:
-        return _error(f"failed to start {argv[0]}: {e}", session_id=known_sid)
+    with _lock:  # spawn + register atomically w.r.t. kill_all_children()
+        if _aborted.is_set():
+            return _error("aborted: shutting down", session_id=known_sid)
+        try:
+            proc = subprocess.Popen(
+                argv, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True,
+                env=_child_env(),
+            )
+        except OSError as e:
+            return _error(f"failed to start {argv[0]}: {e}", session_id=known_sid)
+        _children.add(proc.pid)  # start_new_session: pid == pgid
     try:
         stdout, stderr = proc.communicate(input=prompt, timeout=timeout_s)
     except subprocess.TimeoutExpired:
@@ -140,6 +210,9 @@ def run_claude(
         proc.communicate()
         return _estimate_error_cost(_error(f"timeout after {timeout_s}s", session_id=known_sid),
                                     known_sid, windowed_from, projects_root)
+    finally:
+        with _lock:
+            _children.discard(proc.pid)
 
     obj = _result_object(stdout)
     if obj is None:

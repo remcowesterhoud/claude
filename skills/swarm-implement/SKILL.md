@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # swarm-implement
 
-An experiment. Your normal planner/executor flow implements the issue while a background Haiku swarm implements the same issue. Afterwards both results are compared blind and cost is reported per arm. Invoked as `/swarm-implement <issue> [--workers N] [--budget-usd X]`.
+An experiment. Your normal planner/executor flow implements the issue while a background Haiku swarm implements the same issue. Afterwards both results are compared blind and cost is reported per arm. Invoked as `/swarm-implement <issue> [--workers N] [--budget-usd X] [--parallel N]`.
 
 `CLI` below means `python3 ~/.claude/skills/swarm-implement/swarm_cli.py`. `D` is the run directory printed by `init`.
 
@@ -30,7 +30,11 @@ Run superpowers `brainstorming` on the issue (`D/issue.md` has the fetched text)
 
 1. Write `D/qa.md`: each clarifying question you asked and the user's answer, verbatim.
 2. `CLI mark --run-dir D swarm_started`
-3. Start `CLI run --run-dir D` with the Bash tool and `run_in_background: true`. Add `--workers N` and/or `--budget-usd X` only if the user passed them in the invocation args. The session is notified when it exits.
+3. Start the swarm detached, with a normal foreground Bash call: `CLI run --run-dir D --detach`. It returns at once with `started pid=<pid> log=D/run.log` while the swarm keeps running in its own session. Add `--workers N`, `--budget-usd X` and/or `--parallel N` only if the user passed them in the invocation args. Do not use `run_in_background`.
+4. Tell the user, one line each:
+   - Don't `/clear` or switch sessions mid-run: the normal-arm cost slice is tied to this session ID.
+   - `--budget-usd` is a soft cap: each parallel call may use the full remaining budget.
+   - `--parallel` limits concurrent workers (default: the lower of `--workers` and 3).
 
 ## 3. Normal arm
 
@@ -42,11 +46,11 @@ When the final review's fixes are in: `CLI mark --run-dir D ready`.
 
 ## 5. Compare
 
-Wait for the background swarm run to finish. Then:
+First wait for the swarm to finish: use the Monitor tool with an until-loop that waits until `test -f D/swarm_result.json` (also stop waiting if the process in `D/run.pid` has died without writing it, e.g. `kill -0 $(cat D/run.pid)` fails; the report then shows the swarm cost as unknown). The file is written whatever the outcome short of a hard kill: `status` is `ok`, `failed` or `crashed`. Whatever the status, continue with compare and report.
 
-1. `CLI compare --run-dir D --normal-branch <normal branch>`
+1. `CLI compare --run-dir D --normal-branch <normal branch> --detach` as a normal foreground Bash call, then wait with Monitor until `test -f D/compare_result.json` (same pid fallback with `D/compare.pid`).
 2. `CLI report --run-dir D`. Run `report` exactly once per run, because every call appends a line to `~/.claude/swarm-runs/log.jsonl`.
 
 ## 6. Report
 
-Show the user the report Markdown verbatim, plus the two branch names (normal arm, swarm winner). Do not summarise the verdict away. Recommend spot-checking it, as the comparator is itself a model.
+Show the user the report Markdown verbatim, plus the two branch names (normal arm, swarm winner). The swarm winner branch is in `D/swarm_result.json` (`winner_branch`); there is none unless `status` is `ok`. Do not summarise the verdict away. Recommend spot-checking it, as the comparator is itself a model.

@@ -151,6 +151,15 @@ class GateTest(unittest.TestCase):
         self.assertTrue(any("-p . compileTestJava" in j for j in joined))
         self.assertTrue(any("-p mod-a test --tests io.x.FooTest" in j for j in joined))
 
+    def test_gate_output_with_invalid_utf8_does_not_raise(self):
+        _write(self.wt, "mod-a/src/test/java/io/x/FooTest.java")
+        noisy = self.tmp / "noisy.sh"
+        noisy.write_text("#!/bin/sh\nprintf 'bad \\377 byte\\n'\nexit 1\n")
+        noisy.chmod(0o755)
+        result = gate.run_gate(self.wt, self.base, gradle=[str(noisy)])
+        self.assertFalse(result.passed)
+        self.assertIn("bad \ufffd byte", result.log_tail)
+
     def test_gate_timeout_is_a_failure(self):
         _write(self.wt, "mod-a/src/test/java/io/x/FooTest.java")
         slow = self.tmp / "slow.sh"

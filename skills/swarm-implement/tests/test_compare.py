@@ -1,12 +1,13 @@
 import json
 import os
+import signal
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from swarm import compare, git_ops
+from swarm import claude_cli, compare, git_ops
 from swarm.claude_cli import ClaudeResult
 from tests.helpers import git, head_sha, make_repo
 
@@ -223,6 +224,42 @@ class TestCompare(CompareCase):
         result = self.compare()
         self.assertEqual(result["verdict"], "inconclusive")
         self.assertIsNone(result["runs"][0]["winner_arm"])
+
+    def test_exception_writes_crashed_result_and_cleans_up(self):
+        self.set_rules([{"match": "comparator.md", "result": fenced({"winner": "A"}), "cost": 1.0}])
+        real_run = compare.run_claude
+        calls = []
+
+        def run_then_crash(*a, **kw):
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError("second run blew up")
+            return real_run(*a, **kw)
+
+        with mock.patch("swarm.compare.run_claude", side_effect=run_then_crash):
+            with self.assertRaises(RuntimeError):
+                self.compare()
+        res = json.loads((self.run_dir / "compare_result.json").read_text())
+        self.assertEqual(res["verdict"], "crashed")
+        self.assertEqual(res["reason"], "RuntimeError: second run blew up")
+        self.assertEqual(len(res["runs"]), 1)  # the finished run is kept
+        self.assertEqual(res["cost_usd"], 1.0)
+        self.assertEqual(res["normal_gate"], {"passed": True, "reason": None})
+        self.assertEqual(list((self.run_dir / "worktrees").glob("*")), [])
+
+    def test_signal_handler_path_writes_crashed_result(self):
+        before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP))
+
+        def get_sigtermed(*a, **kw):
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+        with mock.patch("swarm.compare.run_claude", side_effect=get_sigtermed):
+            with self.assertRaises(SystemExit):
+                self.compare()
+        self.addCleanup(claude_cli.clear_abort)
+        res = json.loads((self.run_dir / "compare_result.json").read_text())
+        self.assertEqual((res["verdict"], res["reason"]), ("crashed", "SystemExit: 143"))
+        self.assertEqual((signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)), before)
 
     def test_no_contest_when_swarm_failed(self):
         self.set_swarm_result({"status": "failed", "winner": None, "winner_branch": None})

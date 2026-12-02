@@ -1,13 +1,15 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from swarm import orchestrator
+from swarm import claude_cli, orchestrator
 from tests.helpers import git, head_sha, make_repo
 
 FAKE = Path(__file__).parent / "fakes" / "fake_claude.py"
@@ -155,6 +157,8 @@ class TestRunSwarm(OrchestratorCase):
         self.assertEqual(res["calls"], 16)
         self.assertAlmostEqual(res["cost_usd"], 10 * 0.1 + 3 * 0.05 + 0.5 + 0.3 + 0.2)
         self.assertEqual(res["judge_fallbacks"], [])
+        self.assertEqual(res["cleanup_errors"], [])
+        self.assertIs(res["budget_exhausted"], False)
         self.assertEqual(self.result_file(), res)
         self.assertFalse(any((self.run_dir / "worktrees").glob("w*")))
 
@@ -329,6 +333,7 @@ class TestRunSwarm(OrchestratorCase):
         self.assertIn("budget", by_id["w03"]["error"])
         self.assertIn("budget", by_id["w04"]["error"])
         self.assertEqual(res["calls"], 2)
+        self.assertIs(res["budget_exhausted"], True)
 
     def test_zero_workers_raises_before_any_spend(self):
         self.set_rules([WORKER_RULE])
@@ -370,6 +375,72 @@ class TestRunSwarm(OrchestratorCase):
         with self.assertRaises(FileNotFoundError):
             self.swarm(workers=2)
         self.assertEqual(self.calls(), [])
+
+
+class TestCrashSafety(OrchestratorCase):
+    def worktree_dirs(self):
+        return list((self.run_dir / "worktrees").glob("w*"))
+
+    def test_exception_midrun_still_writes_crashed_result_and_cleans_up(self):
+        self.set_rules([WORKER_RULE])
+        with mock.patch("swarm.orchestrator.git_ops.commit_all", side_effect=RuntimeError("disk on fire")):
+            with self.assertRaises(RuntimeError):
+                self.swarm(workers=3)
+        res = self.result_file()
+        self.assertEqual(res["status"], "crashed")
+        self.assertEqual(res["reason"], "RuntimeError: disk on fire")
+        self.assertGreaterEqual(res["calls"], 1)
+        self.assertGreater(res["cost_usd"], 0.0)
+        self.assertEqual(len(res["workers"]), 3)
+        self.assertGreater(sum(w["cost_usd"] for w in res["workers"]), 0.0)
+        self.assertEqual(res["cleanup_errors"], [])
+        self.assertEqual(self.worktree_dirs(), [])
+        self.assertEqual(git(self.repo, "worktree", "list", "--porcelain").count("worktree "), 1)
+
+    def test_cleanup_failures_are_recorded_not_swallowed(self):
+        self.set_rules(judge_rules(("w01", "w02"), "w01") + [refine_rule(), WORKER_RULE])
+        err = subprocess.CalledProcessError(1, "git", stderr="worktree is locked")
+        with mock.patch("swarm.orchestrator.git_ops.remove_worktree", side_effect=err):
+            res = self.swarm(workers=2)
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(len(res["cleanup_errors"]), 2)
+        self.assertTrue(all("worktree is locked" in e for e in res["cleanup_errors"]))
+        self.assertEqual(self.result_file()["cleanup_errors"], res["cleanup_errors"])
+
+    def test_signal_handler_kills_children_and_writes_crashed_result(self):
+        wrapper = self.tmp / "slow_claude.sh"  # w01 answers at once; w02 and w03 hang
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            'case "$PWD" in\n'
+            "  *worktrees/w02|*worktrees/w03) cat >/dev/null; sleep 60;;\n"
+            f'  *) exec "{FAKE}" "$@";;\n'
+            "esac\n"
+        )
+        wrapper.chmod(0o755)
+        self.set_rules([WORKER_RULE])
+        seen = {}
+
+        def commit_then_get_sigtermed(*a, **kw):
+            sig = signal.getsignal(signal.SIGTERM)
+            seen["handler"] = sig
+            sig(signal.SIGTERM, None)  # what the OS would do; the test runner is not signalled
+
+        self.addCleanup(claude_cli.clear_abort)
+        before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP))
+        started = time.monotonic()
+        with mock.patch.dict(os.environ, {"SWARM_CLAUDE_BIN": str(wrapper)}), \
+                mock.patch("swarm.orchestrator.git_ops.commit_all", side_effect=commit_then_get_sigtermed):
+            with self.assertRaises(SystemExit) as cm:
+                self.swarm(workers=3, parallel=3)
+        self.assertEqual(cm.exception.code, 143)
+        self.assertLess(time.monotonic() - started, 30)  # hung children were killed, not waited for
+        self.assertTrue(callable(seen["handler"]))
+        self.assertEqual((signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)), before)
+        self.assertEqual(claude_cli._children, set())
+        res = self.result_file()
+        self.assertEqual(res["status"], "crashed")
+        self.assertEqual(res["reason"], "SystemExit: 143")
+        self.assertEqual(self.worktree_dirs(), [])
 
 
 def head_sha_of(repo: Path, ref: str) -> str:

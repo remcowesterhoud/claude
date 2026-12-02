@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from . import config, git_ops
+from . import claude_cli
 from .claude_cli import extract_json, run_claude
 from .gate import run_gate
 
@@ -30,6 +31,10 @@ def _build_prompt(issue: str, qa: str, diff_a: str, diff_b: str) -> str:
         f"## Solution A\n\n{_fence(diff_a)}\n\n"
         f"## Solution B\n\n{_fence(diff_b)}\n"
     )
+
+
+def _gate_dict(gate) -> dict:
+    return {"passed": gate.passed, "reason": gate.reason}
 
 
 def _remove(repo: Path, path: Path) -> None:
@@ -88,6 +93,11 @@ def run_compare(run_dir: Path, normal_branch: str, rng: random.Random | None = N
     wt_root = run_dir / "worktrees"
     wt = {name: wt_root / name for name in ("normal", "swarm", "base")}
     created: list[Path] = []
+    gate = None
+    runs: list[dict] = []
+    cost = 0.0
+    crash: BaseException | None = None
+    restore_signals = claude_cli.install_termination_handlers()
     try:
         _fresh_worktree(repo, wt["normal"], normal_branch)
         created.append(wt["normal"])
@@ -106,7 +116,6 @@ def run_compare(run_dir: Path, normal_branch: str, rng: random.Random | None = N
         diffs = {"swarm": swarm_diff, "normal": normal_diff}
 
         swarm_first = rng.random() < 0.5
-        runs, cost = [], 0.0
         for flip in (False, True):
             a_is_swarm = swarm_first != flip
             labels = {"A": "swarm", "B": "normal"} if a_is_swarm else {"A": "normal", "B": "swarm"}
@@ -114,20 +123,30 @@ def run_compare(run_dir: Path, normal_branch: str, rng: random.Random | None = N
             run, run_cost = _one_run(prompt, labels, wt["base"])
             runs.append(run)
             cost += run_cost
+
+        arms = [r["winner_arm"] for r in runs]
+        if arms[0] is None and arms[1] is None:
+            verdict = "inconclusive"  # nothing usable from either comparator run
+        else:
+            verdict = arms[0] if arms[0] == arms[1] and arms[0] in ARMS else "tie"
+        result = {
+            "verdict": verdict,
+            "normal_gate": _gate_dict(gate),
+            "runs": runs,
+            "cost_usd": cost,
+        }
+        (run_dir / "compare_result.json").write_text(json.dumps(result, indent=2))
+        return result
+    except BaseException as e:  # noqa: BLE001 - includes SystemExit from the signal handler; re-raised
+        crash = e
+        raise
     finally:
         for path in created:
             _remove(repo, path)
-
-    arms = [r["winner_arm"] for r in runs]
-    if arms[0] is None and arms[1] is None:
-        verdict = "inconclusive"  # nothing usable from either comparator run
-    else:
-        verdict = arms[0] if arms[0] == arms[1] and arms[0] in ARMS else "tie"
-    result = {
-        "verdict": verdict,
-        "normal_gate": {"passed": gate.passed, "reason": gate.reason},
-        "runs": runs,
-        "cost_usd": cost,
-    }
-    (run_dir / "compare_result.json").write_text(json.dumps(result, indent=2))
-    return result
+        if crash is not None:
+            result = {
+                "verdict": "crashed", "reason": f"{type(crash).__name__}: {crash}",
+                "normal_gate": _gate_dict(gate) if gate else None, "runs": runs, "cost_usd": cost,
+            }
+            (run_dir / "compare_result.json").write_text(json.dumps(result, indent=2))
+        restore_signals()

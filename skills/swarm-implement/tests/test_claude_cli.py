@@ -1,6 +1,9 @@
 import json
 import os
+import signal
 import tempfile
+import threading
+import time
 import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -265,6 +268,116 @@ class TestErrorCostEstimate(FakeClaudeCase):
         res = self.run_err()
         self.assertEqual(res.cost_usd, 0.0)
         self.assertFalse(res.cost_estimated)
+
+
+class TestKillAllChildren(FakeClaudeCase):
+    def setUp(self):
+        super().setUp()
+        claude_cli.clear_abort()
+        self.addCleanup(claude_cli.clear_abort)
+        self.addCleanup(claude_cli.kill_all_children)  # never leak a sleeping child
+
+    def start_call(self, **kw):
+        out = {}
+        t = threading.Thread(target=lambda: out.update(res=self.run_claude(**kw)))
+        t.start()
+        deadline = time.monotonic() + 10
+        while not claude_cli._children and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(claude_cli._children, "child never registered")
+        return t, out
+
+    def test_registry_tracks_live_child_and_empties_afterwards(self):
+        self.set_rules([{"match": "hello", "result": "ok", "sleep": 1}])
+        t, out = self.start_call()
+        self.assertEqual(len(claude_cli._children), 1)
+        t.join(10)
+        self.assertFalse(out["res"].is_error)
+        self.assertEqual(claude_cli._children, set())
+
+    def test_kill_all_children_terminates_sleeping_child(self):
+        self.set_rules([{"match": "hello", "result": "ok", "sleep": 60}])
+        t, out = self.start_call()
+        started = time.monotonic()
+        claude_cli.kill_all_children()
+        t.join(10)
+        self.assertFalse(t.is_alive())
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertTrue(out["res"].is_error)
+        self.assertEqual(claude_cli._children, set())
+
+    def test_kill_all_children_escalates_to_sigkill(self):
+        stubborn = self.tmp / "stubborn_claude.sh"  # ignores SIGTERM (and passes the ignore to its children)
+        stubborn.write_text("#!/bin/sh\ntrap '' TERM\nsleep 60\n")
+        stubborn.chmod(0o755)
+        with mock.patch.dict(os.environ, {"SWARM_CLAUDE_BIN": str(stubborn)}), \
+                mock.patch.object(claude_cli, "KILL_GRACE_S", 0.5):
+            t, out = self.start_call()
+            started = time.monotonic()
+            claude_cli.kill_all_children()
+            t.join(10)
+        self.assertFalse(t.is_alive())
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertEqual(claude_cli._children, set())
+
+    def test_no_new_calls_after_kill(self):
+        self.set_rules([{"match": "hello", "result": "ok"}])
+        claude_cli.kill_all_children()
+        res = self.run_claude()
+        self.assertTrue(res.is_error)
+        self.assertIn("abort", res.error.lower())
+        self.assertFalse(self.log.exists())  # claude was never started
+        claude_cli.clear_abort()
+        self.assertFalse(self.run_claude().is_error)
+
+
+class TestInstallHandlers(unittest.TestCase):
+    def test_installs_in_main_thread_and_restores(self):
+        before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP))
+        restore = claude_cli.install_termination_handlers()
+        self.assertTrue(callable(signal.getsignal(signal.SIGTERM)))
+        self.assertNotEqual(signal.getsignal(signal.SIGTERM), before[0])
+        self.assertNotEqual(signal.getsignal(signal.SIGHUP), before[1])
+        restore()
+        self.assertEqual((signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)), before)
+
+    def test_handler_kills_children_then_exits_143(self):
+        restore = claude_cli.install_termination_handlers()
+        self.addCleanup(restore)
+        self.addCleanup(claude_cli.clear_abort)
+        with mock.patch.object(claude_cli, "kill_all_children") as kill:
+            with self.assertRaises(SystemExit) as cm:
+                signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        self.assertEqual(cm.exception.code, 143)
+        kill.assert_called_once()
+
+    def test_not_installed_off_main_thread(self):
+        before = signal.getsignal(signal.SIGTERM)
+        seen = {}
+
+        def work():
+            restore = claude_cli.install_termination_handlers()
+            seen["during"] = signal.getsignal(signal.SIGTERM)
+            restore()
+
+        t = threading.Thread(target=work)
+        t.start()
+        t.join()
+        self.assertEqual(seen["during"], before)
+
+
+class TestDecoding(FakeClaudeCase):
+    def test_invalid_utf8_output_is_replaced_not_raised(self):
+        wrapper = self.tmp / "bad_bytes_claude.sh"
+        wrapper.write_text(
+            "#!/bin/sh\ncat >/dev/null\n"
+            "printf '{\"type\":\"result\",\"result\":\"a\\377b\",\"session_id\":\"s\",\"total_cost_usd\":0.1}'\n"
+        )
+        wrapper.chmod(0o755)
+        with mock.patch.dict(os.environ, {"SWARM_CLAUDE_BIN": str(wrapper)}):
+            res = self.run_claude()
+        self.assertFalse(res.is_error, res.error)
+        self.assertEqual(res.text, "a\ufffdb")
 
 
 class TestFakeClaude(FakeClaudeCase):

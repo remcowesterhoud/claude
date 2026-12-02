@@ -3,14 +3,21 @@
 
 (a) Blocks a prompt once when resuming a large session after the prompt cache expired.
 (b) Warns (non-blocking) when context grows past size thresholds.
+(c) Replays a blocked prompt: after /clear or /compact the user types `go` and the
+    prompt saved at block time is injected as additionalContext. The saved prompt is
+    keyed by cwd (not session_id, which changes on /clear) and expires after
+    CTX_GUARD_PENDING_TTL_MIN minutes. `--session-start` runs a SessionStart hook that
+    reminds the user a prompt is pending.
 
 Fails open: any error results in exit 0 with no output.
 """
 import json
 import math
 import os
+import hashlib
 import re
 import sys
+import time
 from datetime import datetime, timezone
 
 TAIL_BYTES = 4 * 1024 * 1024
@@ -27,6 +34,7 @@ IDLE_MIN = _env_int("CTX_GUARD_IDLE_MIN", 60)
 IDLE_CTX = _env_int("CTX_GUARD_IDLE_CTX", 150000)
 WARN_START = _env_int("CTX_GUARD_WARN_START", 300000)
 WARN_STEP = _env_int("CTX_GUARD_WARN_STEP", 100000)
+PENDING_TTL_MIN = _env_int("CTX_GUARD_PENDING_TTL_MIN", 30)
 
 POST_COMPACT_CTX = 75000
 
@@ -128,9 +136,64 @@ def save_state(path, st):
     os.replace(tmp, path)
 
 
+def pending_path(cwd):
+    d = os.path.join(state_dir(), "pending")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, hashlib.sha1(cwd.encode("utf-8")).hexdigest() + ".json")
+
+
+def load_pending(cwd):
+    """Return the saved prompt for cwd if present and fresh; delete stale/invalid files."""
+    path = pending_path(cwd)
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        prompt = data["prompt"]
+        ts = float(data["ts"])
+        if isinstance(prompt, str) and time.time() - ts < PENDING_TTL_MIN * 60:
+            return prompt
+    except FileNotFoundError:
+        return None
+    except Exception:
+        pass
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    return None
+
+
+def session_start():
+    payload = json.loads(sys.stdin.read())
+    if payload.get("source") not in ("clear", "compact"):
+        return
+    cwd = payload.get("cwd") or os.getcwd()
+    saved = load_pending(cwd)
+    if not saved:
+        return
+    preview = " ".join(saved.split())
+    if len(preview) > 80:
+        preview = preview[:80] + "…"
+    print(json.dumps({"systemMessage": "⏸ Pending prompt saved — type `go` to run it: " + preview}))
+
+
 def main():
     payload = json.loads(sys.stdin.read())
     prompt = payload.get("prompt") or ""
+    cwd = payload.get("cwd") or os.getcwd()
+    if prompt.strip().lower() == "go":
+        saved = load_pending(cwd)
+        if saved:
+            os.remove(pending_path(cwd))
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": (
+                    "The user typed `go` to run the prompt that the context guard blocked "
+                    "before they cleared or compacted the session. Treat the following as "
+                    "the user's actual request, verbatim:\n\n" + saved
+                ),
+            }}))
+            return
     if prompt.strip().startswith("/"):
         return
     transcript = payload.get("transcript_path")
@@ -156,9 +219,11 @@ def main():
             return  # already gated for this idle period; allow silently
         state["gated_ts"] = ts
         save_state(state_path, state)
-        prompt_path = os.path.join(sdir, session_id + ".last-blocked-prompt.txt")
-        with open(prompt_path, "w") as f:
-            f.write(prompt)
+        pending = pending_path(cwd)
+        tmp = pending + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"prompt": prompt, "ts": time.time(), "cwd": cwd}, f)
+        os.replace(tmp, pending)
         rebuild = ctx * 2 * inp_price / 1e6
         compact_low = ctx * inp_price / 1e6
         post_compact = POST_COMPACT_CTX * read_price / 1e6
@@ -167,7 +232,7 @@ def main():
             "  • /clear — free (if state is on disk: plan file, session-state)\n"
             "  • /compact — ~$%.2f–%.2f once (full re-read), then ~$%.3f/turn\n"
             "  • resubmit — rebuild ~$%.2f, then ~$%.3f/turn\n"
-            "Prompt saved: %s"
+            "Prompt saved — after /clear or /compact, type `go` to run it."
         ) % (
             fmt_idle(idle),
             round(ctx / 1000),
@@ -176,7 +241,6 @@ def main():
             post_compact,
             rebuild,
             per_turn,
-            prompt_path,
         )
         print(json.dumps({"decision": "block", "reason": reason}))
         return
@@ -195,7 +259,10 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        if sys.argv[1:] == ["--session-start"]:
+            session_start()
+        else:
+            main()
     except BaseException:
         pass
     sys.exit(0)

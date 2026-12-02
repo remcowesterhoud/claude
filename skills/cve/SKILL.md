@@ -21,11 +21,11 @@ Hold `lessons` and `examples` in mind silently; do not print them. Initialize th
 
 Components are shipped artifacts (the image or jar a scanner reports), not source modules: Camunda, Zeebe, Operate, Tasklist, Identity, Optimize. Each component + version is one **unit**; units are analysed separately (Camunda 8.8 and Zeebe 8.8 have separate verdicts).
 
-- **Version validation, per unit**: first resolve it. A patch `X.Y.Z` must exist as a tag in the unit's repo (with the component's tag pattern, `gh api repos/<repo>/git/ref/tags/<tag>`); a bare minor `X.Y` must exist as the fix-ref branch (`gh api repos/<repo>/branches/<fix ref>`). A token that is not `X.Y` / `X.Y.Z` does not resolve. If it does not resolve and looks like a typo of an existing version (e.g. `8.848` → `8.8.48` / `8.4.8`), ask one confirming `AskUserQuestion` whose options are up to 3 nearest existing tags for that component plus `Skip` (`Skip` = row `Unknown version`); never guess. Otherwise row `Unknown version`. Only after it resolves, apply the `No standalone artifact` rule.
+- **Version validation, per unit**: first resolve it. A patch `X.Y.Z` must exist as a tag in the unit's repo (with the component's tag pattern, `gh api repos/<repo>/git/ref/tags/<tag>`); a bare minor `X.Y` must exist as the fix-ref branch (`gh api repos/<repo>/branches/<fix ref>`). A token that is not `X.Y` / `X.Y.Z` does not resolve. If it does not resolve and looks like a typo of an existing version (e.g. `8.848` → `8.8.48` / `8.4.8`), ask one confirming `AskUserQuestion` whose options are up to 3 nearest existing tags for that component plus `Skip` (`Skip` = row `Unknown version`); never guess. Otherwise row `Unknown version`.
 - **Bare version without a component**: one `AskUserQuestion` asking for both component and version (options as `<Component> <version>` pairs). Each such confirmation increments `clarifications`; the CVE-ID-only version questions below do not.
 - **Only the CVE ID**: ask which versions are affected, in two `AskUserQuestion` calls (Camunda, Zeebe, Operate, Tasklist; then Identity, Optimize). One `multiSelect` question per component, header = component name, question `Which <component> versions are affected?`. Options: the latest patch tag of each of the 3 newest released minors that ship that artifact, plus `Not affected`; "Other" takes free-text versions, which go through the same validation as args. If a question has `Not affected` ticked together with versions, ask one confirming question (counts as a clarification). Never offer Zeebe, Operate or Tasklist for a minor without a standalone image (see the table). Latest patch per minor: `gh api 'repos/<repo>/git/matching-refs/tags/X.Y.' --paginate -q '.[].ref'`, filter with the component's tag pattern, `sort -V | tail -1`; a component with no tags for a minor falls back to offering the bare minor.
-- **Zeebe, Operate or Tasklist on ≥ 8.9** passed as args (once resolved): row `No standalone artifact` in Per version.
-- Units with row `Unknown version` or `No standalone artifact` are not analysed and do not form or join a fix line.
+- **Zeebe, Operate or Tasklist on ≥ 8.9** (no standalone image) passed as args, once resolved: silently left out. No unit, row, analysis, fix line or note.
+- Units with row `Unknown version` are not analysed and do not form or join a fix line.
 
 The user has stated that the vulnerable release exists in every version they pass in. Do not verify version ranges; assess only whether it is exploitable.
 
@@ -71,10 +71,10 @@ Per fix line, with that line's `<repo>`:
 
 ```bash
 gh pr list -R <repo> --state all --search "<CVE-ID>" --json number,title,baseRefName,state,mergedAt,url,mergeCommit
-gh pr list -R <repo> --state all --limit 50 --search "<library> in:title" --json number,title,baseRefName,state,mergedAt,url,mergeCommit
+gh pr list -R <repo> --state all --limit 50 --base <fix ref> --search "<library> in:title" --json number,title,baseRefName,state,mergedAt,url,mergeCommit
 ```
 
-Run both, using the library's short name (e.g. `opentelemetry`; for a JDK CVE, `temurin` or `jdk` with `--base <fix ref>` to cut Renovate noise from other branches): Renovate and backport PRs often omit the CVE ID. Keep only PRs that bump to the CVE's fixed version or patch the affected code path; earlier bumps of the same library, or PRs for a different CVE, are not fixes. A PR on the same fix ref that bumps to the fixed version but in an artifact the unit does not ship is likewise not a fix. Put those in the *Fix PR(s)* cell as `None (related, not a fix: #<n>)` so a reader does not mistake them for one. Map each to a fix line by `baseRefName` (the fix ref: `stable/X.Y`, `stable/optimize-X.Y` or `vX.Y`); a PR into `main` maps to no released version. Record each PR as `#<n> (merged|open|closed)`.
+Run both, using the library's short name (e.g. `opentelemetry`; `temurin` / `jdk` for a JDK CVE): Renovate and backport PRs often omit the CVE ID. Keep only PRs that bump to the CVE's fixed version or patch the affected code path; earlier bumps of the same library, or PRs for a different CVE, are not fixes. A PR on the same fix ref that bumps to the fixed version but in an artifact the unit does not ship is likewise not a fix. Put those in the *Fix PR(s)* cell as `None (related, not a fix: #<n>)` so a reader does not mistake them for one. Map each to a fix line by `baseRefName` (the fix ref: `stable/X.Y`, `stable/optimize-X.Y` or `vX.Y`); a PR into `main` maps to no released version. Record each PR as `#<n> (merged|open|closed)`.
 
 ## Step 4 — Next patch version
 
@@ -93,7 +93,7 @@ Next patch = the SNAPSHOT version without the suffix; if a tag with that exact n
 gh api 'repos/camunda/identity/git/matching-refs/tags/X.Y.' --paginate -q '.[].ref' | grep -E '/X\.Y\.[0-9]+$' | sort -V | tail -1
 ```
 
-If a fix PR is merged, find the patch that already shipped it, using the unit's tag pattern: `git tag --contains <mergeCommit> | grep -E '^X\.Y\.[0-9]+$' | sort -V | head -1` (`-optimize$` for Optimize < 8.8; needs a clone; with the API only, `gh api repos/<repo>/compare/<tag>...<mergeCommit> -q .status` returns `behind` or `identical` when the tag contains it). An empty result means the fix has not shipped yet.
+If a fix PR is merged, find the patch that already shipped it, by checking the unit's tags (`X.Y.Z`, or `X.Y.Z-optimize` for Optimize < 8.8) in ascending `sort -V` order from the one after the analysis tag: `gh api repos/<repo>/compare/<tag>...<mergeCommit> -q .status` is `behind` or `identical` when the tag contains the commit. The first match is the shipping patch; no match means the fix has not shipped yet.
 
 ## Step 5 — Release date (fetch live, never hardcode)
 
@@ -150,7 +150,7 @@ Different reason — <Component> <version>: <one line>
 - The text may be shared with customers: complete, deterministic wording ("I assessed <code/config> at <ref>, searching for <X>"), never "I believe" (CVE Playbook).
 - Impact and Likelihood always carry a rating and text. When `Affected: No`, the text starts `If affected:` and describes the hypothetical, derived from the CVSS vector and preconditions from Step 1; never leave them empty or marked not applicable. Rate with `eng-kit:cve-assessor`'s impact/likelihood rubric, also for the hypothetical case.
 
-**Per version** — one row per unit; *Exploitable* is `Yes` / `No`, or `No standalone artifact` / `Unknown version` for units skipped in Input. The shared reason lives in the form's Affected reasoning; add a `Different reason — <Component> <version>: <one line>` only for units whose concrete precondition differs from it.
+**Per version** — one row per unit; *Exploitable* is `Yes` / `No`, or `Unknown version` for units skipped in Input. The shared reason lives in the form's Affected reasoning; add a `Different reason — <Component> <version>: <one line>` only for units whose concrete precondition differs from it.
 
 **Fix targets** — one row per fix line (`8.8`, `Optimize 8.7`, `Identity 8.10`):
 

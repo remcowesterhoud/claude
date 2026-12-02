@@ -91,6 +91,31 @@ class SessionCostTest(unittest.TestCase):
         self.assertAlmostEqual(result.total_usd, 20.00)
         self.assertAlmostEqual(result.by_model["claude-opus-5-5"], 20.00)
 
+    def test_keeps_highest_output_tokens_per_request_id(self):
+        # Streamed partial entries share a requestId; only the last (largest) is final.
+        usages = [{"output_tokens": n} for n in (16, 16, 16, 479)]
+        write_jsonl(
+            self.root / "-proj" / f"{SID}.jsonl",
+            [entry("req_1", "claude-opus-5-5", u) for u in usages],
+        )
+        result = self.cost()
+        self.assertEqual(result.requests, 1)
+        self.assertAlmostEqual(result.total_usd, 479 * 20.00 / 1e6)
+
+    def test_skips_synthetic_and_zero_token_entries(self):
+        write_jsonl(
+            self.root / "-proj" / f"{SID}.jsonl",
+            [
+                entry("req_1", "<synthetic>", {"output_tokens": 500}),
+                entry("req_2", "claude-opus-5-5", {"input_tokens": 0, "output_tokens": 0}),
+                entry("req_3", "claude-opus-5-5", {"output_tokens": 1_000_000}),
+            ],
+        )
+        result = self.cost()
+        self.assertEqual(result.requests, 1)
+        self.assertEqual(result.unpriced_models, {})
+        self.assertAlmostEqual(result.total_usd, 20.00)
+
     def test_iterations_summed_per_model(self):
         usage = {
             "input_tokens": 1,

@@ -106,7 +106,9 @@ def session_cost(
 ) -> SessionCost:
     start, end = _aware(start), _aware(end)
     result = SessionCost()
-    seen = set()
+    # Streamed partial entries share a requestId with growing output_tokens; only the last is final.
+    best: dict[str, tuple[int, dict]] = {}
+    unkeyed: list[dict] = []
     for path in _transcripts(session_id, projects_root):
         with path.open(encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -125,19 +127,22 @@ def session_cost(
                     continue
                 if not start <= ts <= end:
                     continue
+                if str(message.get("model") or "").startswith("<") or sum(_tokens(message["usage"])) == 0:
+                    continue  # <synthetic> placeholders and empty entries are neither priced nor listed
                 request_id = obj.get("requestId")
-                if request_id is not None:
-                    if request_id in seen:
-                        continue
-                    seen.add(request_id)
-                result.requests += 1
-                for model, usage in _priced_usages(message):
-                    cost = price_usage(model, usage)
-                    if cost is None:
-                        result.unpriced_models[model] = result.unpriced_models.get(
-                            model, 0
-                        ) + sum(_tokens(usage))
-                    else:
-                        result.by_model[model] = result.by_model.get(model, 0.0) + cost
-                        result.total_usd += cost
+                if request_id is None:
+                    unkeyed.append(message)
+                    continue
+                out = _tokens(message["usage"])[4]
+                if request_id not in best or out > best[request_id][0]:
+                    best[request_id] = (out, message)
+    for message in [m for _, m in best.values()] + unkeyed:
+        result.requests += 1
+        for model, usage in _priced_usages(message):
+            cost = price_usage(model, usage)
+            if cost is None:
+                result.unpriced_models[model] = result.unpriced_models.get(model, 0) + sum(_tokens(usage))
+            else:
+                result.by_model[model] = result.by_model.get(model, 0.0) + cost
+                result.total_usd += cost
     return result

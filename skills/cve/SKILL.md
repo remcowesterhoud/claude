@@ -112,29 +112,50 @@ Read only the `### Upcoming releases` table. Patch releases ship on every row's 
 
 ## Step 6 — Output
 
-Give exactly this, in this order. No other sections.
+Give exactly these three sections, in this order. No other sections; the Step 7 question and the Step 8 summary follow the report.
 
-**Answers** — up to 4 sentences, one per point, covering in order:
+```text
+**CVE Registry form**
 
-1. Affected in any version? `Yes` or `No`; exploitable, not just present by version.
-2. Why or why not.
-3. Impact: what an attacker can do. `n/a` when not affected.
-4. Likelihood of exploitation. `n/a` when not affected.
+Additional Description
+<what the vulnerability is and what an attacker needs; customer-facing>
 
-Question 5 (next patch and release date per version) is answered by the table.
+Affected: Yes|No
+<reasoning: what was assessed, where, and the concrete precondition that makes it (not) exploitable>
 
-**Table** — one row per input version:
+Impact
+<Minimal|Low|Medium|High|Critical> — <what an attacker could do>
 
-| Version | Exploitable | Why | Fix PR(s) | Next patch | Release date | Fix in next patch? |
-|---|---|---|---|---|---|---|
+Likelihood
+<Minimal|Low|Medium|High|Critical> — <how likely exploitation is>
 
-- *Exploitable*: `Yes` / `No`.
-- *Why*: one line with the concrete precondition.
-- *Fix PR(s)*: linked PRs with state, or `None`.
+**Per version**
+| Component | Version | Exploitable |
+|---|---|---|
+Different reason — <Component> <version>: <one line>
+
+**Fix targets**
+| Minor | Fix PR(s) | Next patch | Release date | Fix in next patch? |
+|---|---|---|---|---|
+```
+
+(The fenced block shows the layout only; print the real report outside code fences.)
+
+**CVE Registry form** — the user copies it into the CVE registry, so print it as plain text outside code fences: bold label per field, text on its own line.
+
+- `Affected` is `Yes` if any unit is exploitable, otherwise `No`; exploitable, not just present by version.
+- The text may be shared with customers: complete, deterministic wording ("I assessed <code/config> at <ref>, searching for <X>"), never "I believe" (CVE Playbook).
+- Impact and Likelihood always carry a rating and text. When `Affected: No`, the text starts `If affected:` and describes the hypothetical, derived from the CVSS vector and preconditions from Step 1; never leave them empty or marked not applicable.
+
+**Per version** — one row per unit; *Exploitable* is `Yes` / `No`, or `No standalone artifact` / `Unknown version` for units skipped in Input. The shared reason lives in the form's Affected reasoning; add a `Different reason — <Component> <version>: <one line>` only for units whose concrete precondition differs from it.
+
+**Fix targets** — one row per fix line (`8.8`, `Optimize 8.7`, `Identity 8.10`):
+
+- *Fix PR(s)*: linked PRs as `#<n> (merged|open|closed)`, `None`, or `None (related, not a fix: #<n>)`.
 - *Fix in next patch?*: `Already in X.Y.Z` / `Yes` / `No — merged after cut-off` / `No fix`. For ESUP versions with a merged, unreleased fix: `Yes, in next ad-hoc patch`. For `EOL` versions: `No fix`.
 - *Release date*: the Official Release date, suffixed `(estimate)` when it comes from the table cut-off logic; `Ad-hoc (not scheduled)` for ESUP versions; `EOL` for EOL versions.
 
-Note any check that could not be completed (API failure, ref not fetchable) under the table in one line.
+Note any check that could not be completed (API failure, ref not fetchable) under the last table in one line.
 
 ## Step 7 — Review
 

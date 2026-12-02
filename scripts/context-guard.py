@@ -3,6 +3,8 @@
 
 (a) Blocks a prompt once when resuming a large session after the prompt cache expired.
 (b) Warns (non-blocking) when context grows past size thresholds.
+    Usage before a compact_boundary is ignored (quiet until the first post-compact
+    reply); the warning step resets once context drops below the threshold.
 (c) Replays a blocked prompt: after /clear or /compact the user types `go` and the
     prompt saved at block time is injected as additionalContext. The saved prompt is
     keyed by cwd (not session_id, which changes on /clear) and expires after
@@ -78,6 +80,13 @@ def last_assistant(path):
     if start > 0:
         lines = lines[1:]  # first line is likely partial
     for raw in reversed(lines):
+        if b'"compact_boundary"' in raw:
+            try:
+                rec = json.loads(raw)
+            except ValueError:
+                rec = None
+            if isinstance(rec, dict) and rec.get("subtype") == "compact_boundary":
+                return None  # usage before the boundary describes the pre-compact context
         if b'"usage"' not in raw or b'"assistant"' not in raw:
             continue
         try:
@@ -255,6 +264,9 @@ def main():
                 "Consider saving state (session-state skill) and starting fresh."
             ) % (round(ctx / 1000), per_turn)
             print(json.dumps({"systemMessage": msg}))
+    elif ctx < WARN_START and state.get("warned_step"):
+        del state["warned_step"]
+        save_state(state_path, state)
 
 
 if __name__ == "__main__":

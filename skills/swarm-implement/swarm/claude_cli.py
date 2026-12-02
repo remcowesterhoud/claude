@@ -21,11 +21,12 @@ def _error(msg: str, text: str = "", session_id: str | None = None, cost: float 
     return ClaudeResult(text=text, session_id=session_id, cost_usd=cost, is_error=True, error=msg)
 
 
-def _build_argv(prompt, model, system_prompt_file, tools, allowed_tools, disallowed_tools,
+def _build_argv(model, system_prompt_file, tools, allowed_tools, disallowed_tools,
                 permission_mode, resume, max_budget_usd) -> list[str]:
+    # The prompt goes on stdin (bare `-p`), not argv, so large diffs can't hit E2BIG.
     argv = [
         os.environ.get("SWARM_CLAUDE_BIN", "claude"),
-        "-p", prompt,
+        "-p",
         "--model", model,
         "--output-format", "json",
         "--disable-slash-commands",
@@ -72,17 +73,17 @@ def run_claude(
     timeout_s: int = 3600,
 ) -> ClaudeResult:
     """Run `claude -p` once. Never raises on CLI failure; returns is_error=True instead."""
-    argv = _build_argv(prompt, model, system_prompt_file, tools, allowed_tools,
+    argv = _build_argv(model, system_prompt_file, tools, allowed_tools,
                        disallowed_tools, permission_mode, resume, max_budget_usd)
     try:
         proc = subprocess.Popen(
-            argv, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            argv, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, start_new_session=True,
         )
     except OSError as e:
         return _error(f"failed to start {argv[0]}: {e}")
     try:
-        stdout, stderr = proc.communicate(timeout=timeout_s)
+        stdout, stderr = proc.communicate(input=prompt, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)

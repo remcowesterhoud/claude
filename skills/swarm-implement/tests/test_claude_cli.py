@@ -81,7 +81,10 @@ class TestRunClaude(FakeClaudeCase):
         self.assertEqual(argv[argv.index("--model") + 1], "claude-haiku-5-5")
         self.assertIn("--disable-slash-commands", argv)
         self.assertEqual(argv[argv.index("--output-format") + 1], "json")
-        self.assertEqual(argv[argv.index("-p") + 1], "hello")
+        # The prompt travels on stdin: `-p` has no value in argv.
+        self.assertTrue(argv[argv.index("-p") + 1].startswith("--"))
+        self.assertNotIn("hello", argv)
+        self.assertEqual(self.logged()[0]["prompt"], "hello")
         self.assertEqual(
             argv[argv.index("--append-system-prompt-file") + 1], str(self.prompt_file)
         )
@@ -94,6 +97,15 @@ class TestRunClaude(FakeClaudeCase):
         i = argv.index("--disallowedTools")
         self.assertEqual(argv[i + 1 : i + 3], ["Agent", "AskUserQuestion"])
         self.assertEqual(self.logged()[0]["cwd"], str(self.cwd.resolve()))
+
+    def test_huge_prompt_goes_via_stdin(self):
+        self.set_rules([{"match": "needle", "result": "ok"}])
+        prompt = "needle " + "x" * 3_000_000  # would hit E2BIG as an argv element
+        res = self.run_claude(prompt)
+        self.assertFalse(res.is_error, res.error)
+        entry = self.logged()[0]
+        self.assertEqual(entry["prompt"], prompt)
+        self.assertNotIn(prompt, entry["argv"])
 
     def test_tools_list_and_omitted(self):
         self.set_rules([{"match": "hello", "result": "ok"}])

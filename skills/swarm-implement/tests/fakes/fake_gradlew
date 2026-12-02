@@ -1,0 +1,14 @@
+#!/bin/sh
+# Stand-in for ./gradlew in gate tests.
+# - Appends its args, space-joined, as ONE line per invocation to $FAKE_GRADLE_LOG (if set).
+# - Exits 1 if a file named BROKEN exists in the current directory (the worktree root,
+#   since the gate runs ./gradlew with cwd = worktree root); simulates a broken build.
+# - Otherwise exits ${FAKE_GRADLE_EXIT:-0}.
+if [ -n "$FAKE_GRADLE_LOG" ]; then
+  echo "$*" >> "$FAKE_GRADLE_LOG"
+fi
+if [ -e BROKEN ]; then
+  echo "fake_gradlew: BROKEN marker present" >&2
+  exit 1
+fi
+exit "${FAKE_GRADLE_EXIT:-0}"

@@ -21,10 +21,11 @@ Hold `lessons` and `examples` in mind silently; do not print them. Initialize th
 
 Components are shipped artifacts (the image or jar a scanner reports), not source modules: Camunda, Zeebe, Operate, Tasklist, Identity, Optimize. Each component + version is one **unit**; units are analysed separately (Camunda 8.8 and Zeebe 8.8 have separate verdicts).
 
-- **Bare version without a component, or a token that is not `X.Y` / `X.Y.Z`** (e.g. `8.848`): ask one `AskUserQuestion` confirming the intended value; never guess. Count each as `clarifications`.
-- **Only the CVE ID**: ask which versions are affected, in two `AskUserQuestion` calls (Camunda, Zeebe, Operate, Tasklist; then Identity, Optimize). One `multiSelect` question per component, header = component name, question `Which <component> versions are affected?`. Options: the latest patch tag of each of the 3 newest released minors that ship that artifact, plus `Not affected`; "Other" takes free-text versions. Never offer Zeebe, Operate or Tasklist for a minor without a standalone image (see the table). Latest patch per minor: `gh api 'repos/<repo>/git/matching-refs/tags/X.Y.' --paginate -q '.[].ref'`, filter with the component's tag pattern, `sort -V | tail -1`; a component with no tags for a minor falls back to offering the bare minor.
-- **Zeebe, Operate or Tasklist on ≥ 8.9** passed as args: row `No standalone artifact` in Per version; do not analyse it.
-- A unit with no matching branch or tag in its own repo (`gh api repos/<repo>/branches/<fix ref>` or `.../git/ref/tags/<tag>`) gets the row `Unknown version`; do not analyse it.
+- **Version validation, per unit**: first resolve it. A patch `X.Y.Z` must exist as a tag in the unit's repo (with the component's tag pattern, `gh api repos/<repo>/git/ref/tags/<tag>`); a bare minor `X.Y` must exist as the fix-ref branch (`gh api repos/<repo>/branches/<fix ref>`). A token that is not `X.Y` / `X.Y.Z` does not resolve. If it does not resolve and looks like a typo of an existing version (e.g. `8.848` → `8.8.48` / `8.4.8`), ask one confirming `AskUserQuestion` whose options are up to 3 nearest existing tags for that component plus `Skip` (`Skip` = row `Unknown version`); never guess. Otherwise row `Unknown version`. Only after it resolves, apply the `No standalone artifact` rule.
+- **Bare version without a component**: one `AskUserQuestion` asking for both component and version (options as `<Component> <version>` pairs). Each such confirmation increments `clarifications`; the CVE-ID-only version questions below do not.
+- **Only the CVE ID**: ask which versions are affected, in two `AskUserQuestion` calls (Camunda, Zeebe, Operate, Tasklist; then Identity, Optimize). One `multiSelect` question per component, header = component name, question `Which <component> versions are affected?`. Options: the latest patch tag of each of the 3 newest released minors that ship that artifact, plus `Not affected`; "Other" takes free-text versions, which go through the same validation as args. If a question has `Not affected` ticked together with versions, ask one confirming question (counts as a clarification). Never offer Zeebe, Operate or Tasklist for a minor without a standalone image (see the table). Latest patch per minor: `gh api 'repos/<repo>/git/matching-refs/tags/X.Y.' --paginate -q '.[].ref'`, filter with the component's tag pattern, `sort -V | tail -1`; a component with no tags for a minor falls back to offering the bare minor.
+- **Zeebe, Operate or Tasklist on ≥ 8.9** passed as args (once resolved): row `No standalone artifact` in Per version.
+- Units with row `Unknown version` or `No standalone artifact` are not analysed and do not form or join a fix line.
 
 The user has stated that the vulnerable release exists in every version they pass in. Do not verify version ranges; assess only whether it is exploitable.
 
@@ -36,6 +37,8 @@ The user has stated that the vulnerable release exists in every version they pas
 | Optimize < 8.8 | `camunda/camunda` | tag `X.Y.Z-optimize` (plain `X.Y.Z` may exist and is the wrong code) | `stable/optimize-X.Y` | `optimize/pom.xml` on that branch |
 | Identity | `camunda/identity` (never the monorepo, even if the tag number also exists there) | tag `X.Y.Z` (bare minor: `origin/vX.Y`) | `vX.Y` | latest `X.Y.*` tag + 1 (its pom keeps `<revision>X.Y.0-SNAPSHOT</revision>`, never bumped) |
 
+- Optimize ≥ 8.8 uses the plain `X.Y.Z` tags; ignore `X.Y.Z-optimize` tags (they exist for 8.8.0–8.8.8 and alphas) when resolving or offering ≥ 8.8 Optimize versions. Alpha/rc tags are never offered (filter `X\.Y\.[0-9]+$`).
+- Unit scope = everything that artifact's image ships, per its Dockerfile. E.g. the 8.8 Zeebe image (`Dockerfile`) ships `dist`, which bundles the Operate and Tasklist webapps; those are in scope for the Zeebe 8.8 unit.
 - Standalone images: Zeebe (`Dockerfile`), Operate and Tasklist exist up to 8.8 only; 8.9+ ships only `camunda.Dockerfile` and `optimize.Dockerfile`.
 - Units sharing repo and fix ref form a **fix line** (`8.8`, `Optimize 8.7`, `Identity 8.10`). Fix PRs, next patch and shipped-in are computed per fix line; release date and support per minor.
 
@@ -45,7 +48,7 @@ The user has stated that the vulnerable release exists in every version they pas
 
 ## Step 2 — Exploitable per unit
 
-Verdicts are per unit (component + version) because architecture, config defaults and exposed endpoints differ between minors and between artifacts. Analyse each unit at its analysis ref in its repo (see Component resolution), scoped to that artifact's own Dockerfile, modules and dependencies, not the whole distribution.
+Verdicts are per unit (component + version) because architecture, config defaults and exposed endpoints differ between minors and between artifacts. Analyse each unit at its analysis ref in its repo (see Component resolution), scoped to the unit scope (see Component resolution: what that artifact's image ships), not the whole distribution.
 
 `gh search code` only indexes the default branch, so it says nothing about `stable/*`. Read the code at each unit's ref, cheapest route first. Never `git grep` a blobless clone: it fetches every blob under the pathspec and hangs.
 
@@ -71,7 +74,7 @@ gh pr list -R <repo> --state all --search "<CVE-ID>" --json number,title,baseRef
 gh pr list -R <repo> --state all --limit 50 --search "<library> in:title" --json number,title,baseRefName,state,mergedAt,url,mergeCommit
 ```
 
-Run both, using the library's short name (e.g. `opentelemetry`; for a JDK CVE, `temurin` or `jdk` with `--base <fix ref>` to cut Renovate noise from other branches): Renovate and backport PRs often omit the CVE ID. Keep only PRs that bump to the CVE's fixed version or patch the affected code path; earlier bumps of the same library, or PRs for a different CVE, are not fixes. Put those in the *Fix PR(s)* cell as `None (related, not a fix: #<n>)` so a reader does not mistake them for one. Map each to a fix line by `baseRefName` (the fix ref: `stable/X.Y`, `stable/optimize-X.Y` or `vX.Y`); a PR into `main` maps to no released version. Record each PR as `#<n> (merged|open|closed)`.
+Run both, using the library's short name (e.g. `opentelemetry`; for a JDK CVE, `temurin` or `jdk` with `--base <fix ref>` to cut Renovate noise from other branches): Renovate and backport PRs often omit the CVE ID. Keep only PRs that bump to the CVE's fixed version or patch the affected code path; earlier bumps of the same library, or PRs for a different CVE, are not fixes. A PR on the same fix ref that bumps to the fixed version but in an artifact the unit does not ship is likewise not a fix. Put those in the *Fix PR(s)* cell as `None (related, not a fix: #<n>)` so a reader does not mistake them for one. Map each to a fix line by `baseRefName` (the fix ref: `stable/X.Y`, `stable/optimize-X.Y` or `vX.Y`); a PR into `main` maps to no released version. Record each PR as `#<n> (merged|open|closed)`.
 
 ## Step 4 — Next patch version
 
@@ -145,7 +148,7 @@ Different reason — <Component> <version>: <one line>
 
 - `Affected` is `Yes` if any unit is exploitable, otherwise `No`; exploitable, not just present by version.
 - The text may be shared with customers: complete, deterministic wording ("I assessed <code/config> at <ref>, searching for <X>"), never "I believe" (CVE Playbook).
-- Impact and Likelihood always carry a rating and text. When `Affected: No`, the text starts `If affected:` and describes the hypothetical, derived from the CVSS vector and preconditions from Step 1; never leave them empty or marked not applicable.
+- Impact and Likelihood always carry a rating and text. When `Affected: No`, the text starts `If affected:` and describes the hypothetical, derived from the CVSS vector and preconditions from Step 1; never leave them empty or marked not applicable. Rate with `eng-kit:cve-assessor`'s impact/likelihood rubric, also for the hypothetical case.
 
 **Per version** — one row per unit; *Exploitable* is `Yes` / `No`, or `No standalone artifact` / `Unknown version` for units skipped in Input. The shared reason lives in the form's Affected reasoning; add a `Different reason — <Component> <version>: <one line>` only for units whose concrete precondition differs from it.
 
@@ -153,7 +156,7 @@ Different reason — <Component> <version>: <one line>
 
 - *Fix PR(s)*: linked PRs as `#<n> (merged|open|closed)`, `None`, or `None (related, not a fix: #<n>)`.
 - *Fix in next patch?*: `Already in X.Y.Z` / `Yes` / `No — merged after cut-off` / `No fix`. For ESUP versions with a merged, unreleased fix: `Yes, in next ad-hoc patch`. For `EOL` versions: `No fix`.
-- *Release date*: the Official Release date, suffixed `(estimate)` when it comes from the table cut-off logic; `Ad-hoc (not scheduled)` for ESUP versions; `EOL` for EOL versions.
+- *Release date*: the Official Release date; for an `Already in X.Y.Z` row, the next patch's Official Release date, without `(estimate)`. Otherwise suffixed `(estimate)` when it comes from the table cut-off logic; `Ad-hoc (not scheduled)` for ESUP versions; `EOL` for EOL versions.
 
 Note any check that could not be completed (API failure, ref not fetchable) under the last table in one line.
 

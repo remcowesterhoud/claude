@@ -2,6 +2,8 @@ import json
 import os
 import tempfile
 import unittest
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -47,7 +49,9 @@ class TestRunClaude(FakeClaudeCase):
         self.set_rules([{"match": "hello", "result": "done!", "cost": 0.0123}])
         res = self.run_claude()
         self.assertEqual(res.text, "done!")
-        self.assertTrue(res.session_id.startswith("sess-"))
+        uuid.UUID(res.session_id)  # fresh calls run under a generated --session-id
+        argv = self.logged()[0]["argv"]
+        self.assertEqual(argv[argv.index("--session-id") + 1], res.session_id)
         self.assertAlmostEqual(res.cost_usd, 0.0123)
         self.assertFalse(res.is_error)
         self.assertIsNone(res.error)
@@ -170,6 +174,97 @@ class TestRunClaude(FakeClaudeCase):
         with mock.patch.dict(os.environ, {"SWARM_CLAUDE_BIN": str(self.tmp / "nope")}):
             res = self.run_claude()
         self.assertTrue(res.is_error)
+
+
+FIXED_SID = uuid.UUID("12345678-1234-5678-1234-567812345678")
+T0 = datetime(2026, 12, 2, 9, 0, 0, tzinfo=timezone.utc)
+
+
+def _transcript_entry(request_id, ts, output_tokens):
+    return {
+        "type": "assistant", "requestId": request_id, "timestamp": ts.isoformat(),
+        "message": {"model": "claude-opus-5-5", "usage": {"output_tokens": output_tokens}},
+    }
+
+
+class TestErrorCostEstimate(FakeClaudeCase):
+    def setUp(self):
+        super().setUp()
+        self.projects = self.tmp / "projects"
+        self.sid = str(FIXED_SID)
+        uuid_patch = mock.patch("swarm.claude_cli.uuid.uuid4", return_value=FIXED_SID)
+        uuid_patch.start()
+        self.addCleanup(uuid_patch.stop)
+
+    def write_transcript(self, entries, sid=None):
+        path = self.projects / "-proj" / f"{sid or self.sid}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(json.dumps(e) for e in entries) + "\n")
+
+    def run_err(self, **kw):
+        return self.run_claude(projects_root=self.projects, **kw)
+
+    def test_fresh_call_passes_session_id_and_returns_it_on_error(self):
+        self.set_rules([{"match": "hello", "raw_stdout": "boom", "exit": 2}])
+        res = self.run_err()
+        self.assertTrue(res.is_error)
+        self.assertEqual(res.session_id, self.sid)
+        argv = self.logged()[0]["argv"]
+        self.assertEqual(argv[argv.index("--session-id") + 1], self.sid)
+
+    def test_resumed_call_has_no_session_id_flag(self):
+        self.set_rules([{"match": "hello", "result": "ok"}])
+        self.run_err(resume="sess-1")
+        self.assertNotIn("--session-id", self.logged()[0]["argv"])
+
+    def test_is_error_with_zero_cost_is_estimated_from_transcript(self):
+        self.write_transcript([_transcript_entry("r1", T0, 1_000_000)])
+        self.set_rules([{"match": "hello", "result": "bad", "is_error": True, "cost": 0}])
+        res = self.run_err()
+        self.assertTrue(res.is_error)
+        self.assertAlmostEqual(res.cost_usd, 20.00)
+        self.assertTrue(res.cost_estimated)
+
+    def test_timeout_is_estimated_from_transcript(self):
+        self.write_transcript([_transcript_entry("r1", T0, 500_000)])
+        self.set_rules([{"match": "hello", "result": "ok", "sleep": 5}])
+        res = self.run_err(timeout_s=1)
+        self.assertIn("timeout", res.error.lower())
+        self.assertAlmostEqual(res.cost_usd, 10.00)
+        self.assertTrue(res.cost_estimated)
+        self.assertEqual(res.session_id, self.sid)
+
+    def test_resumed_error_prices_only_the_call_window(self):
+        self.write_transcript([
+            _transcript_entry("old", T0 - timedelta(days=1), 1_000_000),
+            _transcript_entry("in", T0 + timedelta(seconds=30), 250_000),
+            _transcript_entry("later", T0 + timedelta(hours=1), 1_000_000),
+        ], sid="sess-1")
+        self.set_rules([{"match": "hello", "result": "bad", "is_error": True}])
+        with mock.patch("swarm.claude_cli._now", side_effect=[T0, T0 + timedelta(minutes=1)]):
+            res = self.run_err(resume="sess-1")
+        self.assertAlmostEqual(res.cost_usd, 5.00)
+        self.assertTrue(res.cost_estimated)
+
+    def test_missing_transcript_leaves_cost_zero(self):
+        self.set_rules([{"match": "hello", "result": "bad", "is_error": True}])
+        res = self.run_err()
+        self.assertEqual(res.cost_usd, 0.0)
+        self.assertFalse(res.cost_estimated)
+
+    def test_reported_cost_is_not_replaced(self):
+        self.write_transcript([_transcript_entry("r1", T0, 1_000_000)])
+        self.set_rules([{"match": "hello", "result": "bad", "is_error": True, "cost": 0.25}])
+        res = self.run_err()
+        self.assertAlmostEqual(res.cost_usd, 0.25)
+        self.assertFalse(res.cost_estimated)
+
+    def test_success_is_not_estimated(self):
+        self.write_transcript([_transcript_entry("r1", T0, 1_000_000)])
+        self.set_rules([{"match": "hello", "result": "ok", "cost": 0.0}])
+        res = self.run_err()
+        self.assertEqual(res.cost_usd, 0.0)
+        self.assertFalse(res.cost_estimated)
 
 
 class TestFakeClaude(FakeClaudeCase):

@@ -86,7 +86,7 @@ or bare-version checks in Input); `followups` — requested downstream work (`cr
 `post-slack`, `monitor-prs`, or a short free-form slug). These are inputs, not mistakes.
 
 **Sources:** the Step 7 answer, and any later user message in the same session that corrects or
-questions the report. If such a message arrives after Step 8 ran (Step 8 already ran), append the
+questions the report. If such a message arrives after Step 8 already ran, append the
 entry to the last `runs.json` entry (update its `corrections`, `change_count` and `totals`) and
 refresh `lessons.md`; do not re-rank examples.
 

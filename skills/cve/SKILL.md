@@ -7,6 +7,14 @@ description: Use when invoked as /cve <CVE-ID> [<component> <version>...] — pe
 
 Assess one CVE against specific component versions: is it exploitable on each, is a fix merged, and which patch release ships it when.
 
+This skill is self-learning: it keeps run history, lessons and example reports in `~/.claude/skills/cve/state/` (git-ignored); the protocol is in `learning.md` next to this file.
+
+## Step 0 — Load Learning State
+
+Read `~/.claude/skills/cve/learning.md` (the protocol) and the state files in `~/.claude/skills/cve/state/` (`runs.json`, `lessons.md`, `examples/`). Bootstrap any missing file as described in `learning.md`. The state dir is git-ignored because it holds CVE verdicts on unpatched versions.
+
+Hold `lessons` and `examples` in mind silently; do not print them. Initialize the correction ledger: `corrections = []`, `clarifications = 0`, `followups = []`. A lesson that conflicts with this file loses; report the conflict in Step 8.
+
 ## Input
 
 `/cve <CVE-ID> <component> <version> [<version>...][, <component> <version>...]` — e.g. `/cve CVE-2026-118259 zeebe 8.8.48 8.7.46, identity 8.6.36`. Component names are case-insensitive; separate with commas or whitespace; `zeebe+tasklist+operate 8.8.48` expands to three units. Each `<version>` is a minor (`8.8`) or a patch (`8.8.3`).
@@ -127,6 +135,16 @@ Question 5 (next patch and release date per version) is answered by the table.
 - *Release date*: the Official Release date, suffixed `(estimate)` when it comes from the table cut-off logic; `Ad-hoc (not scheduled)` for ESUP versions; `EOL` for EOL versions.
 
 Note any check that could not be completed (API failure, ref not fetchable) under the table in one line.
+
+## Step 7 — Review
+
+Right after the report, ask one single-select `AskUserQuestion`: `Looks right` / `Something's wrong` / `Missing something` ("Other" for free text). Any other answer: add one ledger entry per distinct point (kinds in `learning.md`), fix the report in chat, and ask again until `Looks right` or the user stops.
+
+Any later user message in this session that corrects or questions the report is logged the same way; if Step 8 already ran, append to the last `runs.json` entry (see `learning.md`, "Correction ledger"). Requests for follow-up work (fix PRs, Slack post, PR monitoring) go in `followups`; they are not corrections.
+
+## Step 8 — Evaluate the Run and Learn
+
+Runs after Step 7 ends (or the user aborts). Follow "End-of-run evaluation" in `learning.md` (8a–8e): build the run entry, evaluate it against the examples and lessons, update the examples, `lessons.md` and `runs.json` in `~/.claude/skills/cve/state/`, propose a `SKILL.md` edit only when the same correction `kind` + topic or the same `followups` action repeats across runs (apply only with the user's approval), then print a summary of at most 5 lines.
 
 ## Quick reference
 

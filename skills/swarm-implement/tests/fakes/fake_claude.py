@@ -3,8 +3,11 @@
 
 Env:
   FAKE_CLAUDE_RULES  JSON list of {"match", "result", "cost", "is_error", "write",
-                     "exit", "raw_stdout", "sleep"}; first rule whose `match` is a
-                     substring of the prompt or the system-prompt file basename wins.
+                     "exit", "raw_stdout", "sleep", "answer_label_of"}; first rule whose
+                     `match` is a substring of the prompt or the system-prompt file basename wins.
+                     `answer_label_of: <marker>` replies {"winner": <label>} for whichever of the
+                     prompt's `## Solution A` / `## Solution B` sections contains the marker
+                     ("tie" if neither or both).
   FAKE_CLAUDE_LOG    JSON Lines file; one {"argv", "cwd", "prompt"} per call.
 """
 import json
@@ -43,6 +46,14 @@ def parse(argv):
     return out
 
 
+def answer_for_marker(prompt, marker):
+    head, _, rest = prompt.partition("## Solution A")
+    sec_a, _, sec_b = rest.partition("## Solution B")
+    in_a, in_b = marker in sec_a, marker in sec_b
+    winner = "A" if in_a and not in_b else "B" if in_b and not in_a else "tie"
+    return "```json\n" + json.dumps({"winner": winner}) + "\n```"
+
+
 def main():
     argv = sys.argv[1:]
     parsed = parse(argv)
@@ -75,7 +86,8 @@ def main():
     else:
         print(json.dumps({
             "type": "result",
-            "result": rule.get("result", "ok"),
+            "result": (answer_for_marker(prompt, rule["answer_label_of"])
+                       if "answer_label_of" in rule else rule.get("result", "ok")),
             "session_id": parsed["resume"] or f"sess-{uuid.uuid4()}",
             "total_cost_usd": rule.get("cost", 0.0),
             "is_error": rule.get("is_error", False),

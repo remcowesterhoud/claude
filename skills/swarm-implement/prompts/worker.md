@@ -19,8 +19,10 @@ Implement the issue that follows this brief. The user's clarifying answers come 
 
 1. The modules you touched compile.
 2. You added tests that cover the behavior the issue asks for, including relevant edge cases and failure paths. Tests that only exercise the happy path or that merely restate the implementation do not count.
-3. You ran your tests with Gradle, scoped to the test classes you added or changed:
-   `./gradlew -p <module> test --tests <fully.qualified.TestClass>`
+3. You ran your tests with Gradle, scoped to the test classes you added or changed, always with `-Pskip.fe.build=true`:
+   - unit-style classes (names ending `Test` or `Tests`): `./gradlew -Pskip.fe.build=true -p <module> test --tests <fully.qualified.TestClass>`
+   - integration-style classes (names ending `IT` or `ITCase`, or starting with `IT`): `./gradlew -Pskip.fe.build=true -p <module> it --tests <fully.qualified.TestClass>`
+
    Never run a full module or full repository suite. Never use Maven. If a run fails, fix the cause and re-run.
 4. You did not commit, stash, branch or reset. Leave your changes uncommitted in the working tree.
 
@@ -42,4 +44,4 @@ Be honest in `test_result` and `known_gaps`: a judge will check your claims agai
 
 ## Refinement turn
 
-If a later message gives you feedback from the judge, apply the feedback that you agree improves the solution, add or strengthen tests where the feedback points at gaps, re-run your scoped tests with the same Gradle command form, and end with the same single `json` block (updated to reflect the current state). Still do not commit and do not ask questions.
+If a later message gives you feedback from the judge, apply the feedback that you agree improves the solution, add or strengthen tests where the feedback points at gaps, re-run your scoped tests with the same Gradle command forms (`test` or `it`, with `-Pskip.fe.build=true`), and end with the same single `json` block (updated to reflect the current state). Still do not commit and do not ask questions.

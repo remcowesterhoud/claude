@@ -2,6 +2,7 @@
 """Entry point for the swarm-implement skill: init | mark | run | compare | report."""
 import argparse
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +19,10 @@ def _repo(arg: str | None) -> Path:
     if res.returncode != 0:
         raise RuntimeError("not inside a git repository; pass --repo")
     return Path(res.stdout.strip())
+
+
+def _gradle(args) -> list[str] | None:
+    return shlex.split(args.gradle) if args.gradle else None
 
 
 def _cmd_init(args) -> str:
@@ -37,7 +42,7 @@ def _cmd_mark(args) -> str:
 def _cmd_run(args) -> str:
     from swarm import orchestrator
     res = orchestrator.run_swarm(Path(args.run_dir), workers=args.workers, parallel=args.parallel,
-                                 budget_usd=args.budget_usd)
+                                 budget_usd=args.budget_usd, gradle=_gradle(args))
     return (f"swarm {res.get('status')}: winner={res.get('winner')} branch={res.get('winner_branch')} "
             f"cost=${res.get('cost_usd', 0.0):.4f} calls={res.get('calls')}"
             + (f" reason={res['reason']}" if res.get("reason") else ""))
@@ -45,7 +50,7 @@ def _cmd_run(args) -> str:
 
 def _cmd_compare(args) -> str:
     from swarm import compare
-    res = compare.run_compare(Path(args.run_dir), args.normal_branch)
+    res = compare.run_compare(Path(args.run_dir), args.normal_branch, gradle=_gradle(args))
     return f"verdict={res['verdict']} cost=${res['cost_usd']:.4f}"
 
 
@@ -73,11 +78,13 @@ def main(argv=None) -> int:
     s.add_argument("--workers", type=int, default=config.DEFAULT_WORKERS)
     s.add_argument("--parallel", type=int)
     s.add_argument("--budget-usd", type=float)
+    s.add_argument("--gradle", help='Gradle command override, space-separated (default: "./gradlew -q --console=plain -Pskip.fe.build=true")')
     s.set_defaults(fn=_cmd_run)
 
     s = sub.add_parser("compare", help="blind-compare the two arms")
     s.add_argument("--run-dir", required=True)
     s.add_argument("--normal-branch", required=True)
+    s.add_argument("--gradle", help="Gradle command override, space-separated (see `run --help`)")
     s.set_defaults(fn=_cmd_compare)
 
     s = sub.add_parser("report", help="print the cost report as Markdown")

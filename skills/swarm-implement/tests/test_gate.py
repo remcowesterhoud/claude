@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from swarm import gate, git_ops
+from swarm import config, gate, git_ops
 from tests.helpers import head_sha, make_repo
 
 
@@ -64,6 +64,54 @@ class GateTest(unittest.TestCase):
         self.assertIn("-p mod-a test --tests io.x.FooTest", joined)
         self.assertEqual(result.commands[0][:3], ["./gradlew", "-q", "--console=plain"])
         self.assertIn("-p mod-a test --tests io.x.FooTest", self.log.read_text())
+
+    def test_default_gradle_skips_frontend_build(self):
+        self.assertEqual(
+            gate.DEFAULT_GRADLE, ["./gradlew", "-q", "--console=plain", "-Pskip.fe.build=true"]
+        )
+        self.assertEqual((config.UNIT_TASK, config.IT_TASK), ("test", "it"))
+
+    def test_it_class_routes_to_it_task(self):
+        _write(self.wt, "mod-a/src/test/java/io/x/FooIT.java")
+        result = gate.run_gate(self.wt, self.base)
+        self.assertTrue(result.passed, result)
+        self.assertEqual(len(result.commands), 1)
+        self.assertIn("-p mod-a it --tests io.x.FooIT", " ".join(result.commands[0]))
+        self.assertNotIn(" test --tests", " ".join(result.commands[0]))
+
+    def test_module_with_unit_and_it_gets_two_commands(self):
+        _write(self.wt, "mod-a/src/test/java/io/x/FooTest.java")
+        _write(self.wt, "mod-a/src/test/java/io/x/BarIT.java")
+        result = gate.run_gate(self.wt, self.base)
+        self.assertTrue(result.passed, result)
+        joined = [" ".join(c) for c in result.commands]
+        self.assertEqual(len(joined), 2)
+        self.assertTrue(any("-p mod-a test --tests io.x.FooTest" in j and "BarIT" not in j for j in joined))
+        self.assertTrue(any("-p mod-a it --tests io.x.BarIT" in j and "FooTest" not in j for j in joined))
+
+    def test_it_name_patterns_recognised(self):
+        files = [
+            "mod-a/src/test/java/io/x/ITFoo.java",
+            "mod-a/src/test/java/io/x/FooITCase.java",
+            "mod-a/src/test/java/io/x/FooTests.java",
+            "mod-a/src/test/java/io/x/Item.java",
+        ]
+        self.assertEqual(
+            gate.test_classes(files),
+            {"mod-a": ["io.x.FooITCase", "io.x.FooTests", "io.x.ITFoo"]},
+        )
+        self.assertTrue(gate.is_it_class("io.x.ITFoo"))
+        self.assertTrue(gate.is_it_class("io.x.FooITCase"))
+        self.assertTrue(gate.is_it_class("io.x.FooIT"))
+        self.assertFalse(gate.is_it_class("io.x.FooTest"))
+
+    def test_gate_appends_daemon_idle_timeout_to_gradle_opts(self):
+        _write(self.wt, "mod-a/src/test/java/io/x/FooTest.java")
+        opts_log = self.tmp / "opts.log"
+        with mock.patch.dict(os.environ, {"FAKE_GRADLE_OPTS_LOG": str(opts_log), "GRADLE_OPTS": "-Xmx1g"}):
+            result = gate.run_gate(self.wt, self.base)
+        self.assertTrue(result.passed, result)
+        self.assertEqual(opts_log.read_text().strip(), "-Xmx1g -Dorg.gradle.daemon.idletimeout=600000")
 
     def test_gate_fails_without_tests(self):
         _write(self.wt, "mod-a/src/main/java/io/x/Foo.java")

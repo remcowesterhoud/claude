@@ -1,15 +1,19 @@
 """Targeted Gradle gate: re-verify a worker's change by compiling/running only new/changed tests."""
+import os
 import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from swarm import git_ops
+from swarm import config, git_ops
 
-DEFAULT_GRADLE = ["./gradlew", "-q", "--console=plain"]
+DEFAULT_GRADLE = ["./gradlew", "-q", "--console=plain", "-Pskip.fe.build=true"]
+_DAEMON_IDLE_OPT = "-Dorg.gradle.daemon.idletimeout=600000"
 _BUILD_FILES = ("build.gradle", "build.gradle.kts")
 _TEST_FILE = re.compile(r"^(?:(?P<module>.*?)/)?src/test/java/(?P<path>.+)\.java$")
-_TEST_SUFFIXES = ("Test", "Tests", "IT")
+_TEST_SUFFIXES = ("Test", "Tests", "IT", "ITCase")
+_IT_SUFFIXES = ("IT", "ITCase")
+_IT_PREFIX = "IT"
 _LOG_TAIL_LINES = 50
 
 
@@ -39,15 +43,25 @@ def touched_modules(worktree: Path, files: list[str]) -> list[str]:
     return sorted(modules)
 
 
+def _is_test_name(simple: str) -> bool:
+    return simple.endswith(_TEST_SUFFIXES) or simple.startswith(_IT_PREFIX)
+
+
+def is_it_class(fqn: str) -> bool:
+    """Integration-test naming: *IT, IT* or *ITCase (run by the `it` task, not `test`)."""
+    simple = fqn.rsplit(".", 1)[-1]
+    return simple.endswith(_IT_SUFFIXES) or simple.startswith(_IT_PREFIX)
+
+
 def test_classes(files: list[str]) -> dict[str, list[str]]:
-    """module -> FQNs of changed test classes under src/test/java (names ending Test/Tests/IT)."""
+    """module -> FQNs of changed test classes under src/test/java (*Test, *Tests, *IT, IT*, *ITCase)."""
     result: dict[str, list[str]] = {}
     for f in files:
         m = _TEST_FILE.match(f)
         if not m:
             continue
         fqn = m.group("path").replace("/", ".")
-        if not fqn.rsplit(".", 1)[-1].endswith(_TEST_SUFFIXES):
+        if not _is_test_name(fqn.rsplit(".", 1)[-1]):
             continue
         result.setdefault(m.group("module") or ".", []).append(fqn)
     return {mod: sorted(fqns) for mod, fqns in sorted(result.items())}
@@ -69,21 +83,30 @@ def run_gate(worktree: Path, base: str, gradle: list[str] | None = None, timeout
     if not tests:
         return GateResult(False, "no tests added", [], "")
 
-    commands: list[list[str]] = []
-    output = ""
+    plan: list[list[str]] = []
     for module in modules:
         fqns = tests.get(module)
-        if fqns:
-            cmd = gradle + ["-p", module, "test"]
-            for fqn in fqns:
-                cmd += ["--tests", fqn]
-        else:
-            cmd = gradle + ["-p", module, "compileTestJava"]
+        if not fqns:
+            plan.append(gradle + ["-p", module, "compileTestJava"])
+            continue
+        for task, group in ((config.UNIT_TASK, [f for f in fqns if not is_it_class(f)]),
+                            (config.IT_TASK, [f for f in fqns if is_it_class(f)])):
+            if group:
+                cmd = gradle + ["-p", module, task]
+                for fqn in group:
+                    cmd += ["--tests", fqn]
+                plan.append(cmd)
+
+    env = dict(os.environ)
+    env["GRADLE_OPTS"] = (env.get("GRADLE_OPTS", "") + " " + _DAEMON_IDLE_OPT).strip()
+    commands: list[list[str]] = []
+    output = ""
+    for cmd in plan:
         commands.append(cmd)
         try:
             proc = subprocess.run(
                 cmd, cwd=worktree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, timeout=timeout_s,
+                text=True, timeout=timeout_s, env=env,
             )
             output += proc.stdout or ""
             ok = proc.returncode == 0

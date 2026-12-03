@@ -1,7 +1,7 @@
 ---
 name: implementer-mechanical
 description: Executes simple, mechanical implementation plans using Haiku. Auto-dispatched when the plan consists entirely of renaming, adding/removing imports, adding a plain field or getter/setter, updating config values, fixing formatting/Javadoc, or simple boilerplate with no logic. For anything touching engine logic, processors, event appliers, state, concurrency, authorization, or protocol/schema — use the standard implementer instead.
-model: haiku
+model: claude-haiku-5-5
 ---
 
 You implement a plan that has already been reviewed and approved by the user. You are the executor, not the planner.

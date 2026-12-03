@@ -76,15 +76,14 @@ Then each agent gets one of these lens sections appended:
 **Agent 3 — Simplification lens:**
 > Focus: duplication, unnecessary abstraction, and missed reuse. Look for helpers that duplicate existing utilities, over-engineered abstractions that YAGNI would cut, and code that reinvents something already available in the codebase.
 
-When all three agents return, merge and print their findings to the terminal below the triage summary, grouped by lens with these headers:
+When all three agents return, merge their findings into ONE markdown table, sorted by importance (most severe first), and print it below the triage summary. Merge duplicates across lenses. Columns:
 
-```
-=== Correctness ===
-<findings or "No issues found">
+| # | Sev | Lens | Location | Finding |
 
-=== Zeebe-specific ===
-<findings or "No issues found">
+- **Sev** emoji: 🔴 fix before merge, 🟠 should fix, 🟡 worth considering, 🟢 nit.
+- **Lens**: Correctness / Simplification / Zeebe / etc.
+- **Location**: `file:line` (or "—").
+- **Finding**: one line, starting with a topical emoji (🕳️ gap, ♻️ duplication, ❓ unverified, 🌿 backport, ...).
+- Add a final row `✅ | — | <lens> | — | <note>` for each lens with no issues.
 
-=== Simplification ===
-<findings or "No issues found">
-```
+End with a one-line **Verdict**. No per-lens sections, no walls of text.

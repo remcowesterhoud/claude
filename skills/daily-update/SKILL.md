@@ -131,6 +131,14 @@ select:mcp__claude_ai_Glean__search,mcp__claude_ai_Glean__read_document,mcp__cla
 
 Wait for the schemas to be returned before continuing to Step 4.
 
+**Hard stop if the Microsoft 365 connector is unavailable.** If `outlook_calendar_search` does not
+come back from ToolSearch (connector not registered or disconnected), **stop the run immediately**.
+Do not fall back to Glean/Zoom, do not omit the Meetings/Medic blocks, do not continue to Steps
+4-8. Tell Remco the connector is unavailable and ask him to fix it (e.g. `/mcp` to reconnect), then
+resume once he confirms and the tool loads. This also applies to the working-day gate's calendar
+check. (Remco asked for this on 2026-12-04: a run posted without calendar data was missing
+meetings and had to be corrected by hand.)
+
 ---
 
 ## Step 4 — Fetch Data in Parallel
